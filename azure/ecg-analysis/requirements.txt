@@ -1,0 +1,6 @@
+azure-functions
+neurokit2==0.3.0
+numpy
+scipy
+pandas
+PyWavelets
