@@ -1,12 +1,6 @@
 #!/usr/bin/env bash
-# Deploys the ECG analysis Azure Function (Flex Consumption plan, Python 3.11).
-# Needs Azure CLI and `az login` on the subscription that should host it.
-#
-#   cd azure/ecg-analysis
-#   APP=medical-iot-ecg-<something-unique> ./deploy.sh
-#
-# Optional: RG, LOCATION, STORAGE. At the end it prints the two lines to add
-# to web/.azure.env (that file is git-ignored - never commit the key).
+# Deploys the ECG analysis Azure Function (Flex Consumption, Python 3.11). Needs Azure CLI + az login.
+# Usage: APP=<unique-name> ./deploy.sh [RG=..] [LOCATION=..]; prints the lines for web/.azure.env.
 set -euo pipefail
 
 APP="${APP:?set APP to a globally unique function app name, e.g. medical-iot-ecg-$RANDOM}"
@@ -38,8 +32,14 @@ az functionapp deployment source config-zip --name "$APP" --resource-group "$RG"
 rm -f app.zip
 
 HOST=$(az functionapp show --name "$APP" --resource-group "$RG" --query defaultHostName --output tsv)
-KEY=$(az functionapp function keys list --name "$APP" --resource-group "$RG" \
-  --function-name analyze_ecg --query default --output tsv)
+# Right after a deploy the function may not be indexed yet: retry for ~2 min.
+KEY=""
+for _ in $(seq 1 12); do
+  KEY=$(az functionapp function keys list --name "$APP" --resource-group "$RG" \
+    --function-name analyze_ecg --query default --output tsv 2>/dev/null) && [ -n "$KEY" ] && break
+  sleep 10
+done
+[ -n "$KEY" ] || { echo "function key not available yet - run: az functionapp function keys list -n $APP -g $RG --function-name analyze_ecg"; exit 1; }
 
 echo
 echo "Done. Add these two lines to web/.azure.env and restart the server:"

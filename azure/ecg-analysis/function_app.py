@@ -1,10 +1,5 @@
-"""Azure Function (Python, v2 programming model): POST /api/analyze-ecg.
-
-Body: {"fs": 200, "samples": [...]} - one ECG recording as the dashboard
-server stores it. Reply: the analysis from ecg_analysis.analyze() as JSON.
-Called by web/server.js when the "Аналіз ЕКГ" button is pressed; protected
-by the function key (?code=... or x-functions-key header).
-"""
+"""Azure Function POST /api/analyze-ecg: body {"fs": 200, "samples": [...]}, reply = analysis JSON.
+Called by web/server.js for "Аналіз ЕКГ"; protected by the function key."""
 
 import json
 import logging

@@ -1,20 +1,5 @@
-"""ECG record analysis for the dashboard's "Аналіз ЕКГ" button.
-
-Input: one saved recording from the device (lead I, already band-passed
-0.5-40 Hz and 50 Hz-notched on the ESP32, usually 200 samples/s).
-Output: a JSON-ready dict - first a quality verdict (is there enough clean
-ECG to analyse, or is it mostly noise?), then, if it is usable, heart rate,
-RR intervals, heart rate variability, rhythm flags, approximate intervals
-and an averaged beat for the dashboard to draw.
-
-Signal processing comes from NeuroKit2 (cleaning, R-peak detection with
-artifact correction, signal-quality index, polarity check, wave
-delineation). The statistics on top of the detected beats are computed
-here so that gaps between clean stretches never count as RR intervals.
-
-This is a teaching project, not a medical device: the thresholds below are
-textbook resting-adult values, and a single lead cannot support a diagnosis.
-"""
+"""ECG record analysis for the dashboard: quality verdict first, then heart rate, RR, HRV and rhythm.
+Signal processing by NeuroKit2; statistics only over clean stretches. Teaching project, not diagnostic."""
 
 import math
 
@@ -46,9 +31,7 @@ def _round(x, nd=1):
 
 
 def _beat_similarity(seg, peaks, fs):
-    """Mean correlation of each QRS with the window's median QRS. In real ECG
-    the complexes are near-identical (> 0.9); in noise or movement the
-    "beats" the detector finds are random shapes."""
+    """Mean correlation of each QRS with the window's median QRS (real ECG > 0.9, noise is random)."""
     before, after = int(QRS_BEFORE_S * fs), int(QRS_AFTER_S * fs)
     beats = [seg[p - before:p + after] for p in peaks if p - before >= 0 and p + after <= len(seg)]
     if len(beats) < 4:
@@ -65,8 +48,7 @@ def _beat_similarity(seg, peaks, fs):
 
 
 def _window_quality(cleaned, fs):
-    """Per-window usability: NeuroKit2's Zhao 2018 quality index, a plausible
-    number of beats, and QRS complexes that look alike."""
+    """Per-window usability: NeuroKit2 quality index, plausible beat count and look-alike QRS complexes."""
     win = int(WINDOW_S * fs)
     windows = []
     for start in range(0, len(cleaned) - win + 1, win):
@@ -100,8 +82,7 @@ def _window_quality(cleaned, fs):
 
 
 def _rr_runs(peaks, fs, usable_mask):
-    """RR intervals (ms) between consecutive beats that both lie in usable
-    windows and give a plausible interval; each unbroken stretch is a run."""
+    """RR intervals (ms) between consecutive beats in usable windows; each unbroken stretch is a run."""
     runs, run = [], []
     for a, b in zip(peaks[:-1], peaks[1:]):
         rr = (b - a) * 1000.0 / fs
@@ -117,10 +98,7 @@ def _rr_runs(peaks, fs, usable_mask):
 
 
 def _intervals(cleaned, peaks, fs):
-    """Approximate PR / QRS / QT medians from NeuroKit2's DWT delineation.
-    QRS is taken between the Q and S peaks: DWT's QRS onset/offset come out
-    wide (≈150 ms even on clean simulated ECG). Estimates only - one lead,
-    200 samples/s, after the device's 0.5 Hz high-pass."""
+    """Approximate PR / QRS / QT medians (DWT delineation; QRS between Q and S peaks, DWT edges are wide)."""
     try:
         _, waves = nk.ecg_delineate(cleaned, peaks, sampling_rate=fs, method="dwt")
     except Exception:
