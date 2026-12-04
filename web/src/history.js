@@ -81,7 +81,11 @@ function updateSettings(patch) {
 // --- records on disk -------------------------------------------------------
 
 function recordFiles(id) {
-  return { full: path.join(RECORDS_DIR, `${id}.json`), meta: path.join(RECORDS_DIR, `${id}.meta.json`) };
+  return {
+    full: path.join(RECORDS_DIR, `${id}.json`),
+    meta: path.join(RECORDS_DIR, `${id}.meta.json`),
+    analysis: path.join(RECORDS_DIR, `${id}.analysis.json`), // ECG analysis from Azure, if run
+  };
 }
 
 function summarize(rec) {
@@ -142,11 +146,40 @@ function deleteRecord(id) {
   if (!ID_RE.test(id)) return false;
   const files = recordFiles(id);
   let removed = false;
-  for (const f of [files.full, files.meta]) {
+  for (const f of [files.full, files.meta, files.analysis]) {
     try { fs.unlinkSync(f); removed = true; } catch { /* already gone */ }
   }
   if (removed) notify({ type: 'history' });
   return removed;
+}
+
+// --- ECG analysis results (from the Azure Function, see src/ecg-analysis.js) --
+
+function readRecord(id) {
+  const file = recordPath(id);
+  return file ? JSON.parse(fs.readFileSync(file, 'utf8')) : null;
+}
+
+function getAnalysis(id) {
+  if (!ID_RE.test(id)) return null;
+  try { return JSON.parse(fs.readFileSync(recordFiles(id).analysis, 'utf8')); } catch { return null; }
+}
+
+// Stores the full result next to the record and a one-line summary in its
+// meta file, so the history list can show the verdict without loading it.
+function saveAnalysis(id, result) {
+  const files = recordFiles(id);
+  writeAtomic(files.analysis, JSON.stringify(result));
+  try {
+    const meta = JSON.parse(fs.readFileSync(files.meta, 'utf8'));
+    meta.analysis = {
+      status: result.verdict && result.verdict.status,
+      mean_hr: result.heart_rate ? result.heart_rate.mean : null,
+      analyzed_at: result.analyzed_at,
+    };
+    writeAtomic(files.meta, JSON.stringify(meta));
+  } catch { /* meta missing - the analysis file alone is enough */ }
+  notify({ type: 'history' });
 }
 
 // Deletes records older than the retention period; returns how many.
@@ -154,7 +187,7 @@ function cleanup() {
   const cutoff = Date.now() - settings.retention_days * DAY_MS;
   let deleted = 0;
   for (const name of fs.readdirSync(RECORDS_DIR)) {
-    const m = name.match(/^(\d{13})-[0-9a-f]{8}\.(meta\.)?json$/);
+    const m = name.match(/^(\d{13})-[0-9a-f]{8}\.(meta\.|analysis\.)?json$/);
     if (m && Number(m[1]) < cutoff) {
       try { fs.unlinkSync(path.join(RECORDS_DIR, name)); } catch { /* ignore */ }
       if (!m[2]) deleted++;
@@ -322,6 +355,7 @@ function importSdFile(deviceId, text, { boot, uptime, now = Date.now() } = {}) {
 }
 
 module.exports = {
-  observe, manualSave, sessionState, listRecords, recordPath, deleteRecord, importSdFile,
+  observe, manualSave, sessionState, listRecords, recordPath, readRecord, deleteRecord, importSdFile,
+  getAnalysis, saveAnalysis,
   getSettings, updateSettings, setNotifier, RETENTION_OPTIONS,
 };

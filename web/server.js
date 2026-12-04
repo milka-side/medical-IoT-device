@@ -7,6 +7,7 @@ const hub = require('./src/hub');
 const { startAzureIngest } = require('./src/azure-ingest');
 const history = require('./src/history');
 const azureCommands = require('./src/azure-commands');
+const ecgAnalysis = require('./src/ecg-analysis');
 
 hub.addListener(history.observe);
 history.setNotifier((payload) => hub.broadcast(payload));
@@ -163,6 +164,29 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 409, { ok: false, via: 'azure', error: az.reason || `код ${az.status}` });
     }
 
+    // "Аналіз ЕКГ": send the record's ECG to the Azure Function, keep the result.
+    const analysisRun = pathname.match(/^\/api\/history\/([^/]+)\/analysis$/);
+    if (analysisRun) {
+      const id = analysisRun[1];
+      const rec = history.readRecord(id);
+      if (!rec) return sendJson(res, 404, { error: 'запис не знайдено' });
+      if (!rec.ecg || !rec.ecg.samples || !rec.ecg.samples.length) {
+        return sendJson(res, 400, { error: 'у цьому записі немає ЕКГ' });
+      }
+      if (!ecgAnalysis.isConfigured()) {
+        return sendJson(res, 503, { error: 'аналіз в Azure не налаштовано (AZURE_ECG_ANALYSIS_URL у web/.azure.env)' });
+      }
+      const out = await ecgAnalysis.analyzeEcg(rec.ecg);
+      if (!out.ok) {
+        console.log(`[analysis] ${id}: ${out.error}`);
+        return sendJson(res, out.status, { error: out.error });
+      }
+      const result = { ...out.result, record_id: id, analyzed_at: Date.now() };
+      history.saveAnalysis(id, result);
+      console.log(`[analysis] ${id}: ${result.verdict.status}`);
+      return sendJson(res, 200, result);
+    }
+
     if (pathname === '/api/history/save') {
       let parsed;
       try { parsed = JSON.parse(body || '{}'); } catch { return sendJson(res, 400, { error: 'некоректний JSON' }); }
@@ -198,6 +222,12 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(200, headers);
     return fs.createReadStream(file).pipe(res);
   }
+  const analysisGet = pathname.match(/^\/api\/history\/([^/]+)\/analysis$/);
+  if (analysisGet && req.method === 'GET') {
+    const result = history.getAnalysis(analysisGet[1]);
+    return result ? sendJson(res, 200, result) : sendJson(res, 404, { error: 'аналізу для цього запису ще немає' });
+  }
+
   if (recordMatch && req.method === 'DELETE') {
     return history.deleteRecord(recordMatch[1])
       ? sendJson(res, 200, { ok: true })
@@ -227,4 +257,5 @@ server.listen(PORT, HOST, () => {
   console.log(`Панель: http://localhost:${PORT}`);
   console.log(`Файли з SD-картки: POST http://<IP цього комп'ютера>:${PORT}/api/sd-upload`);
   if (API_KEY) console.log('Увімкнено перевірку API-Key');
+  console.log(ecgAnalysis.isConfigured() ? '[analysis] аналіз ЕКГ іде в Azure Function' : '[analysis] AZURE_ECG_ANALYSIS_URL не задано — аналіз ЕКГ вимкнено');
 });
