@@ -1,12 +1,5 @@
-// "Аналіз ЕКГ": sends one saved ECG recording to the Azure Function in
-// azure/ecg-analysis (NeuroKit2) and returns its result. The function checks
-// first whether the recording is usable at all (long enough, mostly clean
-// ECG rather than noise) and only then computes heart rate, RR intervals,
-// variability and rhythm flags.
-//
-// Configured in web/.azure.env (printed by azure/ecg-analysis/deploy.sh):
-//   AZURE_ECG_ANALYSIS_URL  https://<app>.azurewebsites.net/api/analyze-ecg
-//   AZURE_ECG_ANALYSIS_KEY  the function key (sent as x-functions-key)
+// "Аналіз ЕКГ": sends a saved recording to the Azure Function (azure/ecg-analysis, NeuroKit2).
+// Configured by AZURE_ECG_ANALYSIS_URL and AZURE_ECG_ANALYSIS_KEY in web/.azure.env.
 
 // A cold start has to load numpy/scipy/NeuroKit2 first; a 10-minute
 // recording then takes a few seconds.

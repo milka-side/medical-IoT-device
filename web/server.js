@@ -69,10 +69,7 @@ function serveStatic(req, res) {
   }
   fs.readFile(file, (err, buf) => {
     if (err) return sendJson(res, 404, { error: 'not found' });
-    // No cache headers were being sent at all, which leaves it up to each
-    // browser's own heuristics whether to reuse an old copy of app.js -
-    // explicit no-cache forces a revalidation every load instead, so a
-    // server-side change always shows up on the next refresh.
+    // Explicit no-cache, so browsers always load the latest app.js after an update.
     res.writeHead(200, {
       'Content-Type': MIME[path.extname(file)] || 'application/octet-stream',
       'Cache-Control': 'no-cache',
@@ -95,9 +92,7 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (pathname.startsWith('/api/') && req.method === 'POST') {
-    // X-API-Key guards what the *device* sends. The dashboard's own
-    // endpoints (buttons, saving, settings) can't carry a secret from a
-    // browser page.
+    // X-API-Key guards only what the device sends (the dashboard page can't hold a secret).
     const deviceEndpoint = pathname === '/api/sd-upload';
     if (deviceEndpoint && API_KEY && req.headers['x-api-key'] !== API_KEY) {
       return sendJson(res, 401, { error: 'невірний або відсутній X-API-Key' });
@@ -106,9 +101,7 @@ const server = http.createServer(async (req, res) => {
     try { body = await readBody(req); } catch (e) { return sendJson(res, 413, { error: e.message }); }
 
     if (pathname === '/api/sd-upload') {
-      // One piece of a measurement file from the device's SD card. Pieces
-      // arrive in order; on the last one the file becomes history records
-      // and only then does the device delete it from the card.
+      // One piece of an SD-card file, in order; on the last one the file becomes history records.
       const q = reqUrl.searchParams;
       const deviceId = (q.get('device_id') || '').slice(0, 64);
       const file = (q.get('file') || '').slice(0, 64);
@@ -176,15 +169,20 @@ const server = http.createServer(async (req, res) => {
       if (!ecgAnalysis.isConfigured()) {
         return sendJson(res, 503, { error: 'аналіз в Azure не налаштовано (AZURE_ECG_ANALYSIS_URL у web/.azure.env)' });
       }
-      const out = await ecgAnalysis.analyzeEcg(rec.ecg);
-      if (!out.ok) {
-        console.log(`[analysis] ${id}: ${out.error}`);
-        return sendJson(res, out.status, { error: out.error });
+      try {
+        const out = await ecgAnalysis.analyzeEcg(rec.ecg);
+        if (!out.ok) {
+          console.log(`[analysis] ${id}: ${out.error}`);
+          return sendJson(res, out.status, { error: out.error });
+        }
+        const result = { ...out.result, record_id: id, analyzed_at: Date.now() };
+        if (!history.saveAnalysis(id, result)) return sendJson(res, 404, { error: 'запис видалено під час аналізу' });
+        console.log(`[analysis] ${id}: ${result.verdict.status}`);
+        return sendJson(res, 200, result);
+      } catch (e) {
+        console.error(`[analysis] ${id}:`, e.message);
+        return sendJson(res, 500, { error: 'не вдалося зберегти результат аналізу' });
       }
-      const result = { ...out.result, record_id: id, analyzed_at: Date.now() };
-      history.saveAnalysis(id, result);
-      console.log(`[analysis] ${id}: ${result.verdict.status}`);
-      return sendJson(res, 200, result);
     }
 
     if (pathname === '/api/history/save') {

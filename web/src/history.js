@@ -1,12 +1,5 @@
-// Saved measurement records: one record = one measurement session (from the
-// first window opening until every window - ECG / vitals / temp - has
-// closed), with the full ECG trace and the session's averaged vitals.
-//
-// Stored as files under DATA_DIR (web/data by default, git-ignored - this is
-// patient data): records/<id>.json holds the full record, records/<id>.meta.json
-// a small summary so listing never has to read megabytes of ECG samples.
-// The id starts with the save time in ms, so retention cleanup can work
-// from file names alone.
+// Saved records: one measurement session (full ECG + averaged vitals) under DATA_DIR (web/data,
+// git-ignored patient data): <id>.json, <id>.meta.json and optionally <id>.analysis.json.
 const fs = require('fs');
 const { normalize } = require('./parser');
 const path = require('path');
@@ -107,8 +100,7 @@ function saveSession(sess, trigger) {
     kinds: [...sess.kinds],
     hr: sess.hr,
     spo2: sess.spo2,
-    temp: sess.temp,           // measured fingertip temperature
-    temp_body: sess.temp_body, // estimated body temperature
+    temp: sess.temp,           // skin temperature on the hand
     ecg: sess.ecg.length ? { fs: sess.fs, samples: sess.ecg } : null,
   };
   // Records restored from the device's SD card (measured while offline).
@@ -157,7 +149,8 @@ function deleteRecord(id) {
 
 function readRecord(id) {
   const file = recordPath(id);
-  return file ? JSON.parse(fs.readFileSync(file, 'utf8')) : null;
+  if (!file) return null;
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
 }
 
 function getAnalysis(id) {
@@ -168,6 +161,7 @@ function getAnalysis(id) {
 // Stores the full result next to the record and a one-line summary in its
 // meta file, so the history list can show the verdict without loading it.
 function saveAnalysis(id, result) {
+  if (!recordPath(id)) return false; // record deleted while Azure was working
   const files = recordFiles(id);
   writeAtomic(files.analysis, JSON.stringify(result));
   try {
@@ -180,6 +174,7 @@ function saveAnalysis(id, result) {
     writeAtomic(files.meta, JSON.stringify(meta));
   } catch { /* meta missing - the analysis file alone is enough */ }
   notify({ type: 'history' });
+  return true;
 }
 
 // Deletes records older than the retention period; returns how many.
@@ -245,7 +240,6 @@ function observe(msg) {
   if (msg.hr !== undefined) sess.hr = msg.hr;
   if (msg.spo2 !== undefined) sess.spo2 = msg.spo2;
   if (msg.temp !== undefined) sess.temp = msg.temp;
-  if (msg.temp_body !== undefined) sess.temp_body = msg.temp_body;
 
   if (!active) finishSession(sess, true);
 }
@@ -260,10 +254,8 @@ setInterval(() => {
 setInterval(() => { if (cleanup()) notify({ type: 'history' }); }, 60 * 60 * 1000).unref();
 cleanup();
 
-// The "Зберегти" button. During a measurement it just marks the session so
-// the complete record is saved when it ends (saving a half-finished copy
-// now would leave a partial duplicate next to the auto-saved full one);
-// otherwise it saves the most recent finished session.
+// "Зберегти": during a measurement the session is saved when it ends (no partial duplicate);
+// otherwise the most recent finished session is saved.
 function manualSave(deviceId) {
   const active = sessions.get(deviceId);
   if (active) {
@@ -283,14 +275,7 @@ function sessionState(deviceId) {
 
 function setNotifier(fn) { notify = fn; }
 
-// --- measurements the device saved on its SD card while offline -----------
-//
-// A file is the device's telemetry lines (same JSON as POST /api/data), one
-// per second, grouped into measurements by header lines
-// {"device_id","boot","uptime_s"[,"epoch"]} that start each one. Each group
-// becomes one saved record. Time: the header's epoch if the device clock was
-// synced; else, if the device hasn't rebooted since (same boot id), work back
-// from its current uptime; else it's unknown and the upload time is used.
+// Measurements saved on the SD card while offline: telemetry lines, split into sessions by header lines.
 function importSdFile(deviceId, text, { boot, uptime, now = Date.now() } = {}) {
   const groups = [];
   let cur = null;
@@ -332,7 +317,6 @@ function importSdFile(deviceId, text, { boot, uptime, now = Date.now() } = {}) {
       if (m.hr !== undefined) sess.hr = m.hr;
       if (m.spo2 !== undefined) sess.spo2 = m.spo2;
       if (m.temp !== undefined) sess.temp = m.temp;
-      if (m.temp_body !== undefined) sess.temp_body = m.temp_body;
     }
     if (!n) continue;
 

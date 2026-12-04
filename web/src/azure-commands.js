@@ -1,13 +1,5 @@
-// Dashboard commands to the device over Azure IoT Hub direct methods: the
-// server calls method "command" on the device with {"commands":["all"]} and
-// gets an immediate answer - accepted (200) or refused with a reason (4xx) -
-// or an error if the device isn't connected to the hub.
-//
-// Needs the hub's service connection string (policy iothubowner):
-// AZURE_IOTHUB_CONNECTION_STRING, or derived from what .azure.env already
-// holds - the hub host from AZURE_DEVICE_CONNECTION_STRING and the policy
-// key from AZURE_EVENTHUB_CONNECTION_STRING (the built-in Event Hub endpoint
-// is signed with the same iothubowner key).
+// Dashboard commands as Azure IoT Hub direct methods: the device answers at once (200 or 4xx).
+// Service connection string: AZURE_IOTHUB_CONNECTION_STRING, or built from the keys in .azure.env.
 const { Client } = require('azure-iothub');
 
 const METHOD = 'command';
