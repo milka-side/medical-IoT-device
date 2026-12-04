@@ -16,11 +16,14 @@ CONFIG_PARTITION_TABLE_FILENAME="partitions.csv"
 # (D6), so log output and the chip's data-ready output fought over one wire.
 CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
 
-# Power management (CPU frequency scaling + automatic light sleep) is off:
-# with it the board kept dropping off USB / looking hung. The CPU stays
-# awake; the sensors are still powered down between measurements and the
-# Wi-Fi radio still uses modem sleep while no ECG is recorded.
-# CONFIG_PM_ENABLE is not set
+# Power management (power.c): CPU 40-160 MHz and automatic light sleep
+# between the once-a-second ticks, but only on battery / a USB charger and
+# with no measurement running. While a computer is attached over USB (and
+# for 30 s after every reset) the chip stays fully awake, so flashing and
+# the serial log work as before. Tickless idle is what lets FreeRTOS sleep.
+CONFIG_PM_ENABLE=y
+CONFIG_FREERTOS_USE_TICKLESS_IDLE=y
+CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION=y
 
 # Sensor calibration for this board, measured 2026-11-08 on a healthy adult
 # at rest (raw data captured with CONFIG_MIOT_CALIBRATION_MODE):

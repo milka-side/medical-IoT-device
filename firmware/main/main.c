@@ -22,6 +22,7 @@
 #include "device_commands.h"
 #include "max30102.h"
 #include "pins.h"
+#include "power.h"
 #include "offline_log.h"
 #include "sd_logger.h"
 #include "sd_upload.h"
@@ -418,9 +419,12 @@ static bool temp_window_result(float *out_skin, int *out_settled_after_s)
     return true;
 }
 
-// Brings the radio's power state in line with which windows are open.
+// Brings radio and CPU power state in line with which windows are open
+// (and, via power_update(), with whether a computer is attached over USB).
 static void update_power_state(bool *wifi_ps_on)
 {
+    power_update(s_ecg_active || s_vitals_active);
+
     // Modem-sleep (ESP-IDF's default for STA) wakes the radio every beacon
     // interval, ~102 ms - those periodic current pulses land at ~10 Hz,
     // right inside the ECG band where no filter can remove them. Keep the
@@ -467,6 +471,7 @@ static void button_init(void)
     gpio_config(&io);
     // GPIO ISR service is already installed by ads1293_init() (called earlier).
     gpio_isr_handler_add(PIN_BUTTON, button_isr, NULL);
+    power_enable_button_wakeup(PIN_BUTTON); // a press also wakes the chip from light sleep
 }
 
 // Re-arms the button interrupt once it has been released. Returns true
@@ -863,6 +868,8 @@ void app_main(void)
         err = nvs_flash_init();
     }
     ESP_ERROR_CHECK(err);
+
+    power_init();
 
     s_ecg_queue = xQueueCreate(ECG_QUEUE_LEN, sizeof(int32_t));
 
