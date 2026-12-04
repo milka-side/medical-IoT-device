@@ -77,6 +77,31 @@
       <ul id="records" class="records"></ul>
     </section>
 
+    <section class="panel" id="analysis">
+      <div class="records-head">
+        <h2>Аналіз ЕКГ</h2>
+        <div class="records-controls">
+          <select id="analysis-record" aria-label="Запис для аналізу"></select>
+          <button id="btn-analyze" class="action-btn primary" disabled>Проаналізувати в Azure</button>
+        </div>
+      </div>
+      <p id="analysis-empty" class="muted">Немає збережених записів з ЕКГ. Зробіть вимірювання ЕКГ і збережіть його.</p>
+      <div id="analysis-status" class="save-status"></div>
+      <div id="analysis-result" hidden>
+        <div id="analysis-verdict" class="verdict"></div>
+        <div class="quality-head muted">Якість запису по 10-секундних ділянках
+          <span class="legend"><i class="q-ok"></i>придатно <i class="q-bad"></i>шум / рух</span></div>
+        <canvas id="analysis-quality" class="quality-strip"></canvas>
+        <div id="analysis-metrics" class="metrics"></div>
+        <ul id="analysis-flags" class="flags"></ul>
+        <div id="analysis-charts" class="analysis-charts">
+          <div><div class="chart-title">Усереднений удар (P–QRS–T)</div><canvas id="analysis-beat"></canvas></div>
+          <div><div class="chart-title">Інтервали RR протягом запису, мс</div><canvas id="analysis-rr"></canvas></div>
+        </div>
+        <div id="analysis-footer" class="measured-at"></div>
+      </div>
+    </section>
+
     <section class="panel" id="viewer" hidden>
       <div class="records-head">
         <h2 id="viewer-title">Запис</h2>

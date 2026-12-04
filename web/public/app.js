@@ -471,6 +471,10 @@ function renderRecords() {
     when.append(node('span', 'badge', TRIGGER_LABELS[r.trigger] || 'авто'));
     if (r.time_unknown) when.append(node('span', 'badge warn', 'час вимірювання невідомий'));
     if (!r.complete) when.append(node('span', 'badge warn', 'перервано'));
+    if (r.analysis && r.analysis.status) {
+      const a = ANALYSIS_BADGES[r.analysis.status];
+      if (a) when.append(node('span', `badge ${a.cls}`, a.text));
+    }
     const kinds = (r.kinds || []).map((k) => KIND_LABELS[k] || k).join(', ');
     main.append(when, node('div', 'rec-vals', `${kinds} - ${recordValues(r)}`));
 
@@ -478,7 +482,9 @@ function renderRecords() {
     if (r.ecg_seconds) {
       const view = node('button', 'action-btn', 'Переглянути ЕКГ');
       view.addEventListener('click', () => openViewer(r.id));
-      actions.append(view);
+      const an = node('button', 'action-btn', 'Аналіз');
+      an.addEventListener('click', () => selectForAnalysis(r.id, true));
+      actions.append(view, an);
     }
     const dl = node('a', 'action-btn', 'Завантажити');
     dl.href = `/api/history/${encodeURIComponent(r.id)}?download=1`;
@@ -489,6 +495,7 @@ function renderRecords() {
     li.append(main, actions);
     list.append(li);
   }
+  renderAnalysisOptions();
 }
 
 async function loadHistory() {
@@ -628,6 +635,189 @@ function drawViewer() {
   const end = Math.min(start + VIEW_SECONDS, viewerRec.totalS);
   $('viewer-time').textContent = `${fmtMMSS(start)} - ${fmtMMSS(end)} з ${fmtMMSS(viewerRec.totalS)}`;
 }
+
+// --- ECG analysis in Azure (azure/ecg-analysis, NeuroKit2) -------------------
+
+const ANALYSIS_BADGES = {
+  ok: { cls: '', text: 'аналіз: придатний' },
+  partial: { cls: 'warn', text: 'аналіз: частково' },
+  unusable: { cls: 'warn', text: 'аналіз: непридатний' },
+};
+let analysisResult = null;
+
+function renderAnalysisOptions() {
+  const sel = $('analysis-record');
+  const prev = sel.value;
+  const withEcg = records.filter((r) => r.ecg_seconds);
+  sel.replaceChildren();
+  for (const r of withEcg) {
+    const done = r.analysis && ANALYSIS_BADGES[r.analysis.status] ? ` · ${ANALYSIS_BADGES[r.analysis.status].text}` : '';
+    const opt = node('option', null, `${fmtDateTime(r.started_at || r.saved_at)} · ЕКГ ${fmtMMSS(r.ecg_seconds)}${done}`);
+    opt.value = r.id;
+    sel.append(opt);
+  }
+  $('analysis-empty').hidden = withEcg.length > 0;
+  sel.hidden = withEcg.length === 0;
+  $('btn-analyze').disabled = withEcg.length === 0;
+  if (withEcg.some((r) => r.id === prev)) sel.value = prev;
+  else if (withEcg.length) showStoredAnalysis(sel.value);
+  else $('analysis-result').hidden = true;
+}
+
+function setAnalysisStatus(text, isError = false) {
+  const el = $('analysis-status');
+  el.textContent = text;
+  el.className = isError ? 'save-status err' : 'save-status';
+}
+
+async function showStoredAnalysis(id) {
+  const rec = records.find((r) => r.id === id);
+  $('btn-analyze').textContent = rec && rec.analysis ? 'Проаналізувати ще раз' : 'Проаналізувати в Azure';
+  setAnalysisStatus('');
+  if (!rec || !rec.analysis) { $('analysis-result').hidden = true; return; }
+  try {
+    const r = await fetch(`/api/history/${encodeURIComponent(id)}/analysis`);
+    if (r.ok) renderAnalysis(await r.json());
+  } catch { /* keep the panel empty */ }
+}
+
+function selectForAnalysis(id, run) {
+  $('analysis-record').value = id;
+  $('analysis').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  const rec = records.find((r) => r.id === id);
+  if (run && !(rec && rec.analysis)) runAnalysis();
+  else showStoredAnalysis(id);
+}
+
+async function runAnalysis() {
+  const id = $('analysis-record').value;
+  if (!id) return;
+  const btn = $('btn-analyze');
+  btn.disabled = true;
+  setAnalysisStatus('Надсилаю запис в Azure… Перший запуск після перерви може тривати до хвилини.');
+  try {
+    const r = await fetch(`/api/history/${encodeURIComponent(id)}/analysis`, { method: 'POST' });
+    const out = await r.json();
+    if (!r.ok) throw new Error(out.error || `помилка ${r.status}`);
+    setAnalysisStatus('');
+    btn.textContent = 'Проаналізувати ще раз';
+    renderAnalysis(out);
+  } catch (e) {
+    setAnalysisStatus(`Аналіз не вдався: ${e.message}`, true);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function fmtNum(v, unit, digits = 0) {
+  return typeof v === 'number' ? `${v.toFixed(digits)}${unit ? ` ${unit}` : ''}` : '—';
+}
+
+function metric(label, value, unit, note) {
+  const m = node('div', 'metric');
+  m.append(node('div', 'm-label', label));
+  const v = node('div', 'm-value', value);
+  if (unit && value !== '—') v.append(node('small', null, unit));
+  m.append(v);
+  if (note) m.append(node('div', 'm-note', note));
+  return m;
+}
+
+function renderAnalysis(a) {
+  analysisResult = a;
+  $('analysis-result').hidden = false;
+  const v = a.verdict || { status: 'unusable', title: 'Немає результату', reasons: [] };
+  const box = $('analysis-verdict');
+  box.className = `verdict ${v.status}`;
+  box.replaceChildren(node('b', null, v.title));
+  const ul = node('ul');
+  for (const reason of v.reasons || []) ul.append(node('li', null, reason));
+  box.append(ul);
+
+  const metrics = $('analysis-metrics');
+  metrics.replaceChildren();
+  const flags = $('analysis-flags');
+  flags.replaceChildren();
+  const usable = v.status !== 'unusable' && a.heart_rate;
+  if (usable) {
+    const hr = a.heart_rate, hrv = a.hrv, iv = a.intervals || {};
+    metrics.append(
+      metric('Пульс з ЕКГ, середній', fmtNum(hr.mean), 'уд/хв', `мін ${fmtNum(hr.min)} · макс ${fmtNum(hr.max)}`),
+      metric('Ударів проаналізовано', String(a.beats)),
+      metric('Інтервал RR, середній', fmtNum(a.rr_ms.mean), 'мс', `${fmtNum(a.rr_ms.min)}–${fmtNum(a.rr_ms.max)} мс`),
+      metric('SDNN', fmtNum(hrv.sdnn_ms, '', 1), 'мс', 'загальна варіабельність'),
+      metric('RMSSD', fmtNum(hrv.rmssd_ms, '', 1), 'мс', 'зміна від удару до удару'),
+      metric('pNN50', fmtNum(hrv.pnn50_pct, '', 1), '%', 'сусідні RR різняться > 50 мс'),
+      metric('Ритм', a.rhythm.regular ? 'регулярний' : 'нерегулярний', '', `коливання RR ${fmtNum(hrv.rr_cv_pct, '%', 1)}`),
+      metric('PR', fmtNum(iv.pr_ms), 'мс', 'орієнтовно'),
+      metric('QRS', fmtNum(iv.qrs_ms), 'мс', 'орієнтовно'),
+      metric('QT / QTc', typeof iv.qt_ms === 'number' ? `${iv.qt_ms} / ${fmtNum(iv.qtc_ms)}` : '—', 'мс', 'орієнтовно, QTc за Базеттом'),
+    );
+    for (const f of a.flags || []) flags.append(node('li', f.code === 'inverted_qrs' ? 'info' : '', f.text));
+    if (!(a.flags || []).length) flags.append(node('li', 'info', 'Відхилень за пульсом і ритмом не виявлено.'));
+  }
+  $('analysis-charts').hidden = !usable;
+  const when = a.analyzed_at ? new Date(a.analyzed_at).toLocaleString('uk-UA') : '';
+  $('analysis-footer').textContent =
+    `Обчислено в Azure Function (${a.library || 'NeuroKit2'})${when ? ` · ${when}` : ''} · запис ${fmtMMSS(a.duration_s || 0)}. ` +
+    'Одне відведення, навчальний пристрій — не для діагностики.';
+  drawAnalysisCharts();
+}
+
+function setupCanvas(c) {
+  const dpr = window.devicePixelRatio || 1;
+  c.width = c.clientWidth * dpr;
+  c.height = c.clientHeight * dpr;
+  return { ctx: c.getContext('2d'), w: c.width, h: c.height, dpr };
+}
+
+function drawSeries(c, ys, xs, color) {
+  const { ctx, w, h, dpr } = setupCanvas(c);
+  if (!ys.length) return;
+  const lo = Math.min(...ys), hi = Math.max(...ys), span = hi - lo || 1;
+  const x0 = xs ? xs[0] : 0, x1 = xs ? xs[xs.length - 1] : ys.length - 1, xspan = x1 - x0 || 1;
+  const pad = 10 * dpr;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.5 * dpr;
+  ctx.beginPath();
+  ys.forEach((y, i) => {
+    const px = pad + (((xs ? xs[i] : i) - x0) / xspan) * (w - 2 * pad);
+    const py = h - pad - ((y - lo) / span) * (h - 2 * pad);
+    i ? ctx.lineTo(px, py) : ctx.moveTo(px, py);
+  });
+  ctx.stroke();
+  ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--muted');
+  ctx.font = `${11 * dpr}px system-ui`;
+  return { ctx, lo, hi, dpr };
+}
+
+function drawAnalysisCharts() {
+  const a = analysisResult;
+  if (!a) return;
+  const css = getComputedStyle(document.documentElement);
+  // Quality strip: one block per 10-second window.
+  const q = setupCanvas($('analysis-quality'));
+  const wins = (a.quality && a.quality.windows) || [];
+  wins.forEach((win, i) => {
+    q.ctx.fillStyle = win.usable ? css.getPropertyValue('--hr') : css.getPropertyValue('--warn');
+    const x = (i / wins.length) * q.w;
+    q.ctx.fillRect(x, 0, Math.max(1, q.w / wins.length - q.dpr), q.h);
+  });
+  if (a.average_beat && a.average_beat.samples) {
+    drawSeries($('analysis-beat'), a.average_beat.samples, null, css.getPropertyValue('--hr'));
+  }
+  if (a.tachogram && a.tachogram.length) {
+    const r = drawSeries($('analysis-rr'), a.tachogram.map((p) => p.rr_ms), a.tachogram.map((p) => p.t_s), css.getPropertyValue('--spo2'));
+    if (r) {
+      r.ctx.fillText(`${Math.round(r.hi)}`, 4 * r.dpr, 12 * r.dpr);
+      r.ctx.fillText(`${Math.round(r.lo)}`, 4 * r.dpr, $('analysis-rr').height - 4 * r.dpr);
+    }
+  }
+}
+
+$('analysis-record').addEventListener('change', (e) => showStoredAnalysis(e.target.value));
+$('btn-analyze').addEventListener('click', runAnalysis);
+window.addEventListener('resize', drawAnalysisCharts);
 
 $('viewer-pos').addEventListener('input', drawViewer);
 $('viewer-close').addEventListener('click', closeViewer);
