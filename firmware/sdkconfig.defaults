@@ -4,45 +4,28 @@ CONFIG_IDF_TARGET="esp32c6"
 # Give the HTTP client / Wi-Fi events enough stack headroom
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
 
-# Default single-app partition table (factory=1MB) is too small once
-# Wi-Fi+HTTP client+mbedTLS are linked in - use a bigger app partition.
-# XIAO ESP32-C6 has 4MB flash, so 3MB for the app leaves plenty of room.
+# Default single-app partition table (factory=1MB) is too small once Wi-Fi+HTTP client+mbedTLS are
+# linked in - use a bigger app partition.
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 CONFIG_PARTITION_TABLE_FILENAME="partitions.csv"
 
-# Console on the built-in USB-Serial-JTAG only. The default primary console
-# is UART0, whose TX on ESP32-C6 is GPIO16 - the same pin as ADS1293 DRDYB
-# (D6), so log output and the chip's data-ready output fought over one wire.
+# Console on USB-Serial-JTAG only: UART0 TX (GPIO16) is the ADS1293 DRDY pin.
 CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
 
-# Power management (power.c): CPU 40-160 MHz and automatic light sleep
-# between the once-a-second ticks, but only on battery / a USB charger and
-# with no measurement running. While a computer is attached over USB (and
-# for 30 s after every reset) the chip stays fully awake, so flashing and
-# the serial log work as before. Tickless idle is what lets FreeRTOS sleep.
+# Power management (power.c): CPU 40-160 MHz. Light sleep is off - the Azure connection dropped
+# in it on battery; MIOT_LIGHT_SLEEP turns it back on for experiments.
 CONFIG_PM_ENABLE=y
 CONFIG_FREERTOS_USE_TICKLESS_IDLE=y
 CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION=y
+# Keep GPIO levels in light sleep: SD and ADS1293 chip-selects must stay high.
+# CONFIG_PM_SLP_DISABLE_GPIO is not set
 
-# Sensor calibration for this board, measured 2026-11-08 on a healthy adult
-# at rest (raw data captured with CONFIG_MIOT_CALIBRATION_MODE):
-# - MAX30102 LEDs are fitted swapped on this breakout: LED1 lights the IR
-#   channel (LED1-only gave 4.5x the photodiode signal of LED2-only, the
-#   "red" channel had the higher finger DC, and only the swapped order gave
-#   a plausible R and the cleaner pulse).
-# - SpO2 = A - 25*R with A from a single point: median R 0.652 -> 98 %.
-#   Valid near normal saturation only (no reference oximeter was used).
-# - Temperature: the dashboard shows the measured fingertip temperature
-#   (mean of the settled part of a 3-minute contact) and, as an estimate,
-#   body = skin + k*(skin - room), room measured by the TMP117 while idle.
-#   k = 0.19 from a healthy adult on 2026-11-18: skin 35.43 C, room
-#   28.83 C, body ~36.7 C.
-#   Fingertip temperature only approximates body temperature.
+# Calibration (2026-11-08, healthy adult at rest): MAX30102 LEDs are fitted swapped;
+# SpO2 = A - 25*R from one point (R 0.652 -> 98 %), valid near normal saturation only.
 CONFIG_MIOT_MAX30102_LEDS_SWAPPED=y
 CONFIG_MIOT_SPO2_COEF_A_X100=11430
 CONFIG_MIOT_SPO2_COEF_B_X100=2500
-CONFIG_MIOT_TEMP_TISSUE_K_X100=19
 
 # Board (ESP32-C6FH4) has 4MB flash - confirmed via `esptool flash_id`.
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
@@ -59,11 +42,8 @@ CONFIG_MIOT_SERVER_URL="http://10.10.245.218:3000"
 # name buffer on the heap rather than the task stack.
 CONFIG_FATFS_LFN_HEAP=y
 
-# Azure telemetry with QoS 1 (telemetry_azure.c, main.c pending_*): the MQTT
-# client retries an unacknowledged message for 10 s, then drops it and
-# reports MQTT_EVENT_DELETED - only then does the firmware keep a copy for
-# the SD card, so a message never reaches both the dashboard and the card.
-# Incremental message ids so an id can't repeat within that window.
+# Azure QoS 1: the MQTT client retries an unacknowledged message for 10 s, then reports
+# MQTT_EVENT_DELETED and the firmware keeps a copy for the SD card. Incremental message ids.
 CONFIG_MQTT_USE_CUSTOM_CONFIG=y
 CONFIG_MQTT_OUTBOX_EXPIRED_TIMEOUT_MS=10000
 CONFIG_MQTT_REPORT_DELETED_MESSAGES=y

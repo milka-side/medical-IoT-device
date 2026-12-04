@@ -7,17 +7,8 @@
 #include "driver/spi_master.h"
 #include "esp_err.h"
 
-// microSD card (FAT, mounted at /sdcard): measurement files
-// /sdcard/meas_NNNNN.jsonl, one per saved measurement. Files are only ever
-// created with the next free number - existing files are never opened for
-// writing, and the card is never formatted automatically.
-//
-// The card shares the SPI bus with the ADS1293, and writing to it while the
-// ADS1293 is converting makes the card reset itself mid-write. So nothing is
-// written here during a measurement: offline_log.c buffers the data in
-// flash and copies it over once the ADS1293 is back in standby.
-//
-// Call from one task only (main.c's sender loop), after spi_bus_initialize().
+// microSD card (FAT, /sdcard): one meas_NNNNN.jsonl per measurement, never overwritten or formatted.
+// Not written during a measurement (shared SPI bus with the ADS1293). Call from one task only.
 
 // Mounts the card; on failure logging is just unavailable for now -
 // sd_logger_file_begin() retries the mount.
@@ -25,10 +16,8 @@ esp_err_t sd_logger_init(spi_host_device_t host, int cs_gpio);
 
 bool sd_logger_is_mounted(void);
 
-// Unmounts and re-initialises the card. The card stops answering after the
-// ADS1293 has been running on the shared bus (even untouched, e.g. through
-// a 10-minute ECG) and only a fresh init brings it back, so this runs
-// before every batch of card work. True if the card is usable afterwards.
+// Unmounts and re-initialises the card: after the ADS1293 has run on the shared bus the card stops
+// answering until a fresh init, so this runs before every batch of card work.
 bool sd_logger_reinit(void);
 
 // Creates the next meas_NNNNN.jsonl. False if there's no usable card.

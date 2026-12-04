@@ -37,10 +37,8 @@ static const char *TAG = "main";
 
 static QueueHandle_t s_ecg_queue;
 
-// No measurement can start until this many seconds after power-on
-// (CONFIG_MIOT_BOOT_LOCKOUT_S, 0 = off): the dashboard shows a countdown and
-// keeps the buttons disabled for this long, and button presses that still
-// arrive in the meantime are ignored here.
+// No measurement can start until this many seconds after power-on (CONFIG_MIOT_BOOT_LOCKOUT_S, 0 =
+// off).
 #ifdef CONFIG_MIOT_CALIBRATION_MODE
 #define BOOT_LOCKOUT_S   0 // calibration needs the sensors right away
 #else
@@ -54,43 +52,36 @@ static QueueHandle_t s_ecg_queue;
 
 #define US_PER_S 1000000LL
 
-// *_active = "a window is open", written only by sender_loop's task.
-// ecg_task/ppg_task watch these and do the actual sensor power-up/down
-// themselves: each sensor's bus handle may only be used from one task
-// (the ESP-IDF SPI/I2C device handles aren't safe to share), and those
-// tasks are the ones already talking to the sensor.
+// *_active = "a window is open", written only by the sender task;
+// ecg_task/ppg_task power their sensor up/down when it changes.
 static volatile bool s_ecg_active = false;
 static volatile bool s_vitals_active = false;
 static volatile bool s_temp_active = false;
+// Sensor tasks sleep until a window opens or closes (no polling = longer light sleep).
+static TaskHandle_t s_ecg_task_h, s_ppg_task_h;
 
-// Window end times on the esp_timer clock. Real-time deadlines rather than
-// counting loop iterations: each sender iteration is 1 s of sleep *plus*
-// however long the telemetry POST took.
-// Sender-task only, so the non-atomic 64-bit access is fine.
+static void wake_sensor_tasks(void)
+{
+    if (s_ecg_task_h) xTaskNotifyGive(s_ecg_task_h);
+    if (s_ppg_task_h) xTaskNotifyGive(s_ppg_task_h);
+}
+
+// Window end times on the esp_timer clock (real time, so slow network calls don't stretch them).
 static int64_t s_ecg_deadline_us, s_vitals_deadline_us, s_temp_deadline_us;
 
-// Set by ppg_task once MAX30102 is actually awake with freshly cleared
-// buffers, so the sender doesn't average in a stale reading from the
-// previous window during the few ms before ppg_task notices a new one.
+// Set by ppg_task once MAX30102 is actually awake with freshly cleared buffers.
 static volatile bool s_vitals_running = false;
 
-// From ecg_task, -1 while ECG isn't running: ERROR_LOD bitmask (bit0 = RA,
-// bit1 = LA electrode off) and the ADC sample rate actually delivered
-// (should be ~800; lower means DRDY edges are being missed).
+// From ecg_task, -1 while ECG is off: lead-off bitmask (bit0 RA, bit1 LA) and the real ADC rate (~800).
 static volatile int s_lod_mask = -1;
 static volatile int s_adc_sps = -1;
 static volatile int s_adc_dups = -1; // repeated-sample reads per ~1 s (calibration diagnostic)
 
-// Pulse/SpO2 and temperature are reported once, when their 3-minute window
-// ends - the average over the window - not as a live running number (early
-// in a window that showed whatever the first few seconds happened to read).
+// Pulse/SpO2 and temperature are reported once, when their 3-minute window ends.
 static double s_hr_sum, s_spo2_sum;
 static int s_hr_count, s_spo2_count;
 
-// Temperature: every 1 s reading of the window, so the result can skip the
-// first part where the sensor is still warming up to the finger (that part
-// depends on whether the sensor started cold or still warm from the last
-// measurement, and made back-to-back measurements disagree).
+// Temperature: every 1 s reading of the window; the result skips the part where the sensor warms up.
 #define TEMP_MAX_SAMPLES (TEMP_MEASURE_S + 60)
 static float s_temp_samples[TEMP_MAX_SAMPLES];
 static int s_temp_n;
@@ -99,29 +90,11 @@ static int s_temp_n;
 #define TEMP_SETTLE_SPAN_S  20
 #define TEMP_SETTLE_DELTA_C 0.10f
 
-// Room temperature for the body-temperature estimate: the TMP117 read
-// every ROOM_SAMPLE_S while no temperature window is open. Follows a drop
-// at once but rises only slowly (ROOM_RISE_C per sample), so a finger
-// resting on the sensor for a while isn't mistaken for a warm room.
-#define ROOM_SAMPLE_S 10
-#define ROOM_RISE_C   0.02f
-static float s_room_c = NAN;
-static float s_window_room_c = NAN; // room temperature when the window opened
 
 // Set when a window closes: the next telemetry line carries its result.
 static bool s_vitals_result_pending, s_temp_result_pending;
 
-// ADS1293's actual output rate (800 sps with the current R2/R3) is far
-// denser than a dashboard chart needs. The signal is
-// already low-pass filtered to ~40 Hz inside ads1293_read_sample, but that
-// filter is a single IIR pole (-20 dB/decade) - at the decimated Nyquist
-// (800/4/2 = 100 Hz) it's only attenuated a few dB, so mains/muscle
-// content just above 40 Hz would alias back into the 0-40 Hz band if we
-// just picked every 4th sample. Instead we average all ECG_DECIMATION raw
-// samples per output point (boxcar filter): its response has nulls at
-// every multiple of the decimated rate, which gives much better rejection
-// right where naive decimation would alias, on top of the existing IIR
-// stage - as well as a lighter, cleaner-looking stream.
+// ADS1293 gives 800 sps; every 4 samples are averaged into one (200 sps, the boxcar also stops aliasing).
 #define ECG_DECIMATION 4 // 800 sps / 4 = 200 Hz output
 
 // Fixed by the ADS1293 crystal and R1/R2/R3, not by how often we happen to
@@ -158,7 +131,7 @@ static void ecg_task(void *arg)
             lod_counter = 0;
         }
         if (!running) {
-            vTaskDelay(pdMS_TO_TICKS(100));
+            ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
             continue;
         }
 
@@ -221,7 +194,7 @@ static void ppg_task(void *arg)
             s_vitals_running = want;
         }
         if (!running) {
-            vTaskDelay(pdMS_TO_TICKS(200));
+            ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
             continue;
         }
         max30102_poll();
@@ -229,9 +202,7 @@ static void ppg_task(void *arg)
     }
 }
 
-// Bounded string builder: a plain `len += snprintf(buf + len, cap - len, ...)`
-// chain underflows `cap - len` the moment one call truncates, and every
-// following call then writes past the end of the heap buffer.
+// Bounded string builder: stops at the end of the buffer instead of overflowing when output is truncated.
 typedef struct {
     char *buf;
     size_t cap;
@@ -259,9 +230,7 @@ typedef struct {
     const int32_t *ecg;
     int ecg_count;
     bool temp_ok;
-    float temp_c;       // measured fingertip (skin) temperature
-    float temp_body_c;  // estimated body temperature, NAN if unknown
-    float temp_room_c;  // room temperature used for it
+    float temp_c;       // skin temperature on the hand
     bool vitals_ok;
     int hr, spo2;
     const char *status;
@@ -271,9 +240,7 @@ typedef struct {
     int sd_files; // measurement files waiting on the SD card, -1 = no card
 } telemetry_t;
 
-// Random per power-on id: with "seq" it identifies each batch, so the server
-// can drop the second copy when the same batch arrives over both HTTP and
-// Azure IoT Hub; offline/SD data also carries it so the server can date it.
+// Random per power-on id: with "seq" it lets the server drop duplicate batches.
 static uint32_t s_boot_id;
 
 static uint32_t boot_id(void)
@@ -302,9 +269,6 @@ static size_t build_telemetry_json(char *buf, size_t cap, const telemetry_t *t)
     }
     if (t->temp_ok) {
         jb_append(&b, ",\"temp\":%.2f", t->temp_c);
-        if (!isnan(t->temp_body_c)) {
-            jb_append(&b, ",\"temp_body\":%.2f,\"temp_room\":%.2f", t->temp_body_c, t->temp_room_c);
-        }
     }
     if (t->vitals_ok) {
         jb_append(&b, ",\"hr\":%d,\"spo2\":%d", t->hr, t->spo2);
@@ -347,11 +311,7 @@ static int remaining_s(int64_t deadline_us, int64_t now_us)
     return (int)((left + US_PER_S - 1) / US_PER_S);
 }
 
-// Applies a freshly-polled command: opens the requested window(s),
-// (re)setting their end time to a full duration from now. A command for an
-// already-active sensor just extends/restarts its window rather than being
-// a no-op - simplest consistent behavior for a repeated button press.
-// ecg_task/ppg_task see the flag flip and power the sensor up.
+// Opens the requested window(s); repeating a command restarts that window from now.
 static void apply_command(measure_cmd_t cmd, int64_t now_us)
 {
     if (cmd & MEASURE_ECG) {
@@ -369,27 +329,33 @@ static void apply_command(measure_cmd_t cmd, int64_t now_us)
     if (cmd & MEASURE_TEMP) {
         if (!s_temp_active) {
             s_temp_n = 0;
-            s_window_room_c = s_room_c;
         }
         s_temp_deadline_us = now_us + TEMP_MEASURE_S * US_PER_S;
         s_temp_active = true; // TMP117 stays on regardless (negligible draw)
     }
+    wake_sensor_tasks();
 }
 
 // Closes every window whose end time has passed (the owning task powers
 // the sensor down when it sees the flag clear).
 static void close_expired_windows(int64_t now_us)
 {
+    bool closed = false;
     if (s_ecg_active && now_us >= s_ecg_deadline_us) {
         s_ecg_active = false;
+        closed = true;
     }
     if (s_vitals_active && now_us >= s_vitals_deadline_us) {
         s_vitals_active = false;
         s_vitals_result_pending = true;
+        closed = true;
     }
     if (s_temp_active && now_us >= s_temp_deadline_us) {
         s_temp_active = false;
         s_temp_result_pending = true;
+    }
+    if (closed) {
+        wake_sensor_tasks(); // only ECG/pulse have a task to power down
     }
 }
 
@@ -421,25 +387,35 @@ static bool temp_window_result(float *out_skin, int *out_settled_after_s)
 
 // Brings radio and CPU power state in line with which windows are open
 // (and, via power_update(), with whether a computer is attached over USB).
+// No light sleep while the network needs us: a few seconds after each send, while Azure reconnects
+// over working Wi-Fi, and for the first minute without Wi-Fi (then sleep, retrying every 10 s).
+#define NET_AWAKE_AFTER_SEND_US (3 * US_PER_S)
+#define NO_WIFI_AWAKE_US        (60 * US_PER_S)
+static int64_t s_net_awake_until_us;
+static int64_t s_wifi_lost_us = -1;
+
 static void update_power_state(bool *wifi_ps_on)
 {
-    power_update(s_ecg_active || s_vitals_active);
+    int64_t now = esp_timer_get_time();
+    bool wifi = wifi_connect_is_up();
+    if (wifi) {
+        s_wifi_lost_us = -1;
+    } else if (s_wifi_lost_us < 0) {
+        s_wifi_lost_us = now;
+    }
+    bool net_busy = now < s_net_awake_until_us || (wifi && !telemetry_azure_is_connected())
+                    || (!wifi && now - s_wifi_lost_us < NO_WIFI_AWAKE_US);
+    power_update(s_ecg_active || s_vitals_active, net_busy);
 
-    // Modem-sleep (ESP-IDF's default for STA) wakes the radio every beacon
-    // interval, ~102 ms - those periodic current pulses land at ~10 Hz,
-    // right inside the ECG band where no filter can remove them. Keep the
-    // radio fully awake while ECG is recording, doze otherwise.
+    // Modem sleep wakes the radio every ~102 ms, i.e. ~10 Hz noise inside the ECG band: off during ECG.
     if (s_ecg_active == *wifi_ps_on) {
         *wifi_ps_on = !s_ecg_active;
         wifi_connect_set_power_save(*wifi_ps_on);
     }
 }
 
-// ---- Manual measurement button (D1: 0 at rest, 1 while pressed) ----
-//
-// High-level interrupt; the ISR masks the pin right away, so a held
-// button doesn't retrigger; the sender task unmasks it once the button
-// has been released for BUTTON_RELEASE_MS (that also debounces).
+// Manual measurement button (D1: 0 at rest, 1 pressed): high-level interrupt masked in the ISR,
+// re-armed after BUTTON_RELEASE_MS of release (that also debounces).
 #define BUTTON_RELEASE_MS 50
 #define DOUBLE_PRESS_MS   700
 
@@ -534,12 +510,8 @@ static measure_cmd_t take_remote_commands(void)
     return c;
 }
 
-// Measurement messages sent to Azure with QoS 1 whose acknowledgement hasn't
-// arrived yet. A copy is kept until the hub acknowledges it, or until the
-// MQTT client gives up on it (MQTT_EVENT_DELETED, after its own retries) -
-// then the copy goes to the SD buffer. Waiting for the client to give up,
-// rather than our own timeout, means a message never ends up both on the
-// dashboard and on the SD card. Sender task only.
+// QoS 1 measurement messages waiting for the hub's ack. If the MQTT client gives up on one, its copy
+// goes to the SD buffer - only then, so a message never reaches both the dashboard and the card.
 #define PENDING_MAX 24
 // Safety net in case the "given up" event never comes (e.g. the client was
 // restarted): well past the client's outbox expiry.
@@ -671,16 +643,6 @@ static void sender_loop(void)
             .sd_files = sd_logger_pending_files(),
         };
 
-        // Room temperature while nobody is measuring temperature.
-        static int s_room_tick;
-        if (!s_temp_active && ++s_room_tick >= ROOM_SAMPLE_S) {
-            s_room_tick = 0;
-            float room;
-            if (tmp117_read_celsius(&room) == ESP_OK) {
-                s_room_c = (isnan(s_room_c) || room < s_room_c) ? room : fminf(room, s_room_c + ROOM_RISE_C);
-            }
-        }
-
         float temp_sample = NAN;
         if (s_temp_active) {
             if (tmp117_read_celsius(&temp_sample) == ESP_OK) {
@@ -700,19 +662,7 @@ static void sender_loop(void)
             if (temp_window_result(&skin, &settled_after_s)) {
                 t.temp_c = skin;
                 t.temp_ok = true;
-                t.temp_body_c = NAN;
-                // Body-temperature estimate (see Kconfig MIOT_TEMP_TISSUE_K_X100):
-                // the core is warmer than the skin in proportion to how much
-                // heat the finger loses to the room.
-                if (!isnan(s_window_room_c)) {
-                    float k = CONFIG_MIOT_TEMP_TISSUE_K_X100 / 100.0f;
-                    float rise = k * (skin - s_window_room_c);
-                    rise = rise < 0 ? 0 : rise > 5.0f ? 5.0f : rise;
-                    t.temp_body_c = skin + rise;
-                    t.temp_room_c = s_window_room_c;
-                }
-                ESP_LOGI(TAG, "temperature: skin %.2f C (settled after %d of %d s), room %.2f C -> body ~%.2f C",
-                         skin, settled_after_s, s_temp_n, s_window_room_c, t.temp_body_c);
+                ESP_LOGI(TAG, "skin temperature %.2f C (settled after %d of %d s)", skin, settled_after_s, s_temp_n);
             }
         }
 
@@ -792,21 +742,20 @@ static void sender_loop(void)
         if (len == 0) {
             ESP_LOGE(TAG, "telemetry JSON didn't fit in %u bytes, batch dropped", (unsigned)cap);
         } else if (wifi_connect_is_up()) {
-            // Only ECG needs a message every second (live trace). Otherwise -
-            // warm-up, pulse/SpO2 or temperature alone, idle - one status a
-            // minute (Azure F1 quota), plus right away whenever something
-            // changes: a window opens or closes, a result is ready, the number
-            // of SD files changes. The dashboard counts the timers down itself.
+            // Only ECG needs a message every second (live trace); otherwise one a minute plus one on every change.
             int state = (s_ecg_active ? 1 : 0) | (s_vitals_active ? 2 : 0) | (s_temp_active ? 4 : 0) |
                         (boot_lockout ? 8 : 0);
             bool changed = state != sent_state || t.sd_files != sent_sd_files || t.temp_ok || t.vitals_ok;
             bool throttle = !s_ecg_active && !changed;
-            // Measurement data goes with QoS 1 and counts as delivered only
-            // once the hub acknowledges it (pending_resolve); status messages
-            // go with QoS 0.
+            // Measurement data goes with QoS 1 and counts as delivered only once the hub
+            // acknowledges it (pending_resolve); status messages go with QoS 0.
             int msg_id = 0;
             if (telemetry_azure_publish(json, len, throttle, log_this_line, &msg_id) == ESP_OK) {
                 delivered = true;
+                if (!throttle) {
+                    s_net_awake_until_us = esp_timer_get_time() + NET_AWAKE_AFTER_SEND_US;
+                    update_power_state(&wifi_ps_on);
+                }
                 if (msg_id > 0) {
                     pending_add(msg_id, json, len);
                 }
@@ -824,9 +773,8 @@ static void sender_loop(void)
         }
         free(json);
 
-        // Copy buffered data to the SD card once nothing is measuring (the
-        // card can't be written while the ADS1293 converts). Two idle ticks
-        // first, so ecg_task has surely put the ADS1293 back in standby.
+        // Copy buffered data to the SD card once nothing is measuring (the card can't be written
+        // while the ADS1293 converts).
         idle_ticks = measuring_now ? 0 : idle_ticks + 1;
         pending_resolve();
         if (idle_ticks >= 2 && s_pending_n == 0 && offline_log_has_data() && esp_timer_get_time() >= next_copy_try_us) {
@@ -837,9 +785,7 @@ static void sender_loop(void)
 
         cmds |= take_remote_commands();
 
-        // "Завантажити дані з SD": only while idle (the card can't be used
-        // while the ADS1293 converts), and only after anything still in the
-        // flash buffer has been moved onto the card.
+        // "Завантажити дані з SD": only while idle and once the flash buffer is on the card.
         if (cmds & CMD_SD_UPLOAD) {
             cmds &= ~CMD_SD_UPLOAD;
             if (measuring_now || offline_log_has_data()) {
@@ -873,18 +819,14 @@ void app_main(void)
 
     s_ecg_queue = xQueueCreate(ECG_QUEUE_LEN, sizeof(int32_t));
 
-    // Wi-Fi: block here until connected or the quick retries run out -
-    // after that wifi_connect keeps retrying every 10 s in the background,
-    // and POSTs are just skipped while it's down.
+    // Wi-Fi: wait until connected or the quick retries run out; after that it keeps retrying in the background.
 #ifndef CONFIG_MIOT_CALIBRATION_MODE
     if (wifi_connect_start() != ESP_OK) {
         ESP_LOGW(TAG, "starting without Wi-Fi; will keep retrying in background");
     }
 #ifndef CONFIG_MIOT_AZURE_ENABLE
-    // Wall-clock time (no RTC on the board): synced in the background
-    // whenever there's internet, so data measured offline later can be
-    // stamped with real time on the SD card. (The Azure module runs its own
-    // SNTP when enabled.)
+    // Wall-clock time (no RTC on the board): synced in the background whenever there's internet, so
+    // data measured offline later can be stamped with real time on the SD card.
     esp_sntp_config_t sntp_cfg = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
     esp_netif_sntp_init(&sntp_cfg);
 #endif
@@ -904,9 +846,7 @@ void app_main(void)
     i2c_master_bus_handle_t i2c_bus;
     ESP_ERROR_CHECK(i2c_new_master_bus(&i2c_bus_cfg, &i2c_bus));
 
-    // SPI bus shared by the SD card and the ADS1293 (separate MISO lines,
-    // see pins.h). Pins go through the GPIO matrix (never the IO_MUX fast
-    // path), which the ADS1293 driver's per-transaction MISO switch needs.
+    // SPI bus shared by the SD card and the ADS1293 (separate MISO lines, see pins.h).
     spi_bus_config_t spi_bus_cfg = {
         .mosi_io_num = PIN_SPI_MOSI,
         .miso_io_num = PIN_SD_MISO,
@@ -919,12 +859,8 @@ void app_main(void)
     ESP_ERROR_CHECK(spi_bus_initialize(SPI_HOST_ID, &spi_bus_cfg, SPI_DMA_CH_AUTO));
     gpio_pullup_en(PIN_SD_MISO); // SD spec: pull-ups on the data lines
 
-    // Order matters: ADS1293 first, then the SD card. Mounting the card and
-    // only then adding the ADS1293 to the bus left the card unresponsive
-    // (every later SD command timed out until a re-mount), while the other
-    // way round both work side by side, ECG conversions included. The
-    // card's CS is driven high before any ADS1293 traffic so it never
-    // listens in.
+    // Order matters: ADS1293 first, then the SD card (the other way round left the card unresponsive);
+    // the card's CS is driven high before any ADS1293 traffic.
     gpio_set_level(PIN_SD_CS, 1);
     gpio_set_direction(PIN_SD_CS, GPIO_MODE_OUTPUT);
     ESP_ERROR_CHECK(ads1293_init(SPI_HOST_ID, PIN_ADS1293_CS, PIN_ADS1293_MISO, PIN_SD_MISO));
@@ -944,8 +880,8 @@ void app_main(void)
     s_ecg_active = s_vitals_active = s_temp_active = true;
 #endif
 
-    xTaskCreate(ecg_task, "ecg_task", 4096, NULL, 10, NULL);
-    xTaskCreate(ppg_task, "ppg_task", 4096, NULL, 5, NULL);
+    xTaskCreate(ecg_task, "ecg_task", 4096, NULL, 10, &s_ecg_task_h);
+    xTaskCreate(ppg_task, "ppg_task", 4096, NULL, 5, &s_ppg_task_h);
 
     s_sender_task = xTaskGetCurrentTaskHandle();
     button_init();

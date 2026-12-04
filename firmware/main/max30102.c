@@ -34,9 +34,8 @@
 #define WINDOW_SAMPLES        (SAMPLE_RATE_HZ * 8)
 #define RING_SIZE             1024
 
-// Per-sample band-pass that turns the raw PPG into its pulsatile part:
-// an EMA baseline (~0.5 Hz) removes DC and slow drift, an EMA low-pass
-// (~6 Hz) removes sample noise. alpha = 1 - exp(-2*pi*fc/fs).
+// Per-sample band-pass that turns the raw PPG into its pulsatile part: an EMA baseline (~0.5 Hz)
+// removes DC and slow drift, an EMA low-pass (~6 Hz) removes sample noise.
 #define BASELINE_ALPHA        0.0309
 #define LOWPASS_ALPHA         0.3
 
@@ -47,9 +46,7 @@
 #define LAG_MAX               (SAMPLE_RATE_HZ * 60 / HR_MIN_BPM)
 #define N_LAGS                (LAG_MAX - LAG_MIN + 1)
 
-// Normalised autocorrelation needed to trust the window. Measured on a real
-// fingertip recording: a clean pulse gave 0.62-0.81, movement / pressing
-// too hard / a lifted finger stayed below ~0.45.
+// Normalised autocorrelation needed to trust the window (clean pulse 0.62-0.81, motion below ~0.45).
 #define MIN_PULSE_QUALITY     0.5
 
 // IR DC level below this = nothing on the sensor (ambient floor).
@@ -98,9 +95,8 @@ static void reset_buffers(void)
 
 esp_err_t max30102_init(i2c_master_bus_handle_t bus)
 {
-    // Created first, before any possible early return below: estimate_vitals()
-    // is called once a second regardless and takes s_lock first - a failed
-    // init must not leave it as xSemaphoreTake(NULL, ...).
+    // Created first, before any possible early return below: estimate_vitals() is called once a
+    // second regardless and takes s_lock first.
     s_lock = xSemaphoreCreateMutex();
     if (s_lock == NULL) {
         ESP_LOGE(TAG, "xSemaphoreCreateMutex failed");
@@ -129,10 +125,7 @@ esp_err_t max30102_init(i2c_master_bus_handle_t bus)
     reg_write(REG_OVF_COUNTER, 0x00);
     reg_write(REG_FIFO_RD_PTR, 0x00);
 
-    // SMP_AVE must stay 1: the chip *decimates* by the averaging factor, so
-    // avg=4 at 100 sps put only 25 samples/s into the FIFO while everything
-    // here assumes SAMPLE_RATE_HZ=100 (HR read ~2x too high). LED pulse rate
-    // is set by SPO2_SR, not averaging, so this costs no extra LED current.
+    // SMP_AVE must stay 1: the chip decimates by the averaging factor, and everything here assumes 100 sps.
     reg_write(REG_FIFO_CONFIG, 0x1F);  // sample avg=1, rollover enabled, A_FULL=15
     reg_write(REG_SPO2_CONFIG, 0x27);  // ADC range 4096nA, 100 sps, pulse width 411us (18-bit)
     reg_write(REG_LED1_PA, LED_PA_DEFAULT);
@@ -257,11 +250,7 @@ static double rms_about_mean(const int32_t *x, int n)
     return sqrt(ss / n);
 }
 
-// Pulse period by autocorrelation over the whole window. Unlike detecting
-// individual beats, this isn't thrown off by the secondary (dicrotic) wave
-// or by noise near the crossing point - on a real low-perfusion recording
-// the per-beat detector paired up intervals like 45+91 samples (= two real
-// beats) and read ~15% high. Returns bpm, quality in *q (0..1).
+// Pulse period by autocorrelation over the whole window (unlike beat detection, not fooled by the dicrotic wave).
 static double autocorr_hr(int32_t *x, int n, double *q)
 {
     int64_t sum = 0;
@@ -353,12 +342,10 @@ esp_err_t max30102_estimate_vitals(int *out_hr_bpm, int *out_spo2_pct, bool *out
         .pulse_ok = pulse_ok,
     };
     if (!pulse_ok) {
-        return ESP_OK; // no finger, movement, or no clear pulse - report nothing rather than noise
+        return ESP_OK; // no skin contact, movement, or no clear pulse - report nothing rather than noise
     }
 
-    // --- SpO2: ratio-of-ratios, linear curve SpO2 = A - B*R ---
-    // No R-curve ships with the MAX30102; A/B are set in menuconfig from
-    // calibration (default: the common rough 110 - 25*R).
+    // SpO2: ratio-of-ratios, SpO2 = A - B*R, A/B from calibration (menuconfig).
     double spo2 = CONFIG_MIOT_SPO2_COEF_A_X100 / 100.0 - (CONFIG_MIOT_SPO2_COEF_B_X100 / 100.0) * s_debug.ratio;
     if (spo2 > 100.0) spo2 = 100.0;
     if (spo2 < 0.0) spo2 = 0.0;

@@ -25,6 +25,8 @@ typedef struct {
 
 static awake_lock_t s_measuring = {.name = "measuring"};
 static awake_lock_t s_usb = {.name = "usb_host"};
+static esp_pm_lock_handle_t s_net_lock; // no light sleep while (re)connecting or sending
+static bool s_net_held;
 
 static void awake_create(awake_lock_t *l)
 {
@@ -65,13 +67,21 @@ void power_init(void)
     }
     awake_create(&s_measuring);
     awake_create(&s_usb);
+    esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "network", &s_net_lock);
     awake_set(&s_usb, true); // released by power_update() once on battery and past the boot window
     ESP_LOGI(TAG, "power management on: 40-160 MHz%s", pm.light_sleep_enable ? ", light sleep when idle on battery" : "");
 }
 
-void power_update(bool measuring)
+void power_update(bool measuring, bool network_busy)
 {
+    if (s_usb.no_sleep == NULL) {
+        return; // esp_pm_configure failed: running at full speed, nothing to switch
+    }
     awake_set(&s_measuring, measuring);
+    if (s_net_lock && network_busy != s_net_held) {
+        s_net_held = network_busy;
+        network_busy ? esp_pm_lock_acquire(s_net_lock) : esp_pm_lock_release(s_net_lock);
+    }
     bool usb = esp_timer_get_time() < BOOT_AWAKE_US || usb_serial_jtag_is_connected();
     if (usb != s_usb.held) {
         ESP_LOGI(TAG, "%s", usb ? "computer attached over USB - staying awake" : "no computer on USB - power saving on");
@@ -86,9 +96,10 @@ void power_init(void)
     ESP_LOGI(TAG, "power management disabled in this build");
 }
 
-void power_update(bool measuring)
+void power_update(bool measuring, bool network_busy)
 {
     (void)measuring;
+    (void)network_busy;
 }
 
 #endif

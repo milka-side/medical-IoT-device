@@ -26,10 +26,7 @@ static volatile bool s_connected = false;
 static bool s_started = false;
 static esp_timer_handle_t s_reconnect_timer;
 
-// After the quick retries run out, keep trying every 10 s forever rather
-// than giving up - an AP reboot or a walk out of range must not leave the
-// device offline until someone power-cycles it (which would also restart
-// the 10-minute boot lockout and kill any measurement in progress).
+// After the quick retries run out, keep trying every 10 s forever rather than giving up.
 #define WIFI_RETRY_BACKOFF_US (10LL * 1000 * 1000)
 #define WIFI_START_WAIT_MS    15000
 
@@ -99,33 +96,26 @@ esp_err_t wifi_connect_start(void)
     wifi_config_t wifi_config = {0};
     strncpy((char *)wifi_config.sta.ssid, CONFIG_MIOT_WIFI_SSID, sizeof(wifi_config.sta.ssid) - 1);
     strncpy((char *)wifi_config.sta.password, CONFIG_MIOT_WIFI_PASSWORD, sizeof(wifi_config.sta.password) - 1);
-    // WIFI_AUTH_OPEN is just the minimum accepted security, not a
-    // requirement that the AP be open - this lets the same build join
-    // either an open network (e.g. a guest SSID) or a secured one.
+    // WIFI_AUTH_OPEN is only the minimum security: the same build joins open or WPA2 networks.
     wifi_config.sta.threshold.authmode = WIFI_AUTH_OPEN;
 
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi_config));
     ESP_ERROR_CHECK(esp_wifi_start());
     // Cap TX power (units of 0.25 dBm: 60 = 15 dBm, default is ~20 dBm).
-    // Lower transmit current peaks - the board was resetting / dropping off
-    // USB, which looks like the supply sagging during Wi-Fi bursts.
     esp_wifi_set_max_tx_power(60);
     s_started = true;
 
     ESP_LOGI(TAG, "connecting to SSID '%s'...", CONFIG_MIOT_WIFI_SSID);
 
-    // Bounded: an AP that associates but never hands out an address (DHCP)
-    // must not stall the whole boot - the sensors and the SD card log work
-    // offline too. A late IP still arrives via the GOT_IP event.
+    // Bounded: an AP that associates but never hands out an address (DHCP) must not stall the whole
+    // boot - the sensors and the SD card log work offline too.
     EventBits_t bits = xEventGroupWaitBits(s_wifi_event_group, WIFI_CONNECTED_BIT | WIFI_FAIL_BIT, pdFALSE, pdFALSE,
                                             pdMS_TO_TICKS(WIFI_START_WAIT_MS));
 
     if (bits & WIFI_CONNECTED_BIT) {
         ESP_LOGI(TAG, "connected");
-        // Device now spends most of its time idle (sensors off between
-        // measurement windows) - modem-sleep lets the radio doze between
-        // beacon intervals instead of staying fully powered for no reason.
+        // Modem sleep: the radio dozes between beacons while the device is idle.
         esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
         return ESP_OK;
     }

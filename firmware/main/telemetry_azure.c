@@ -38,10 +38,8 @@ static char s_topic[192];
 static esp_mqtt_client_handle_t s_client;
 static volatile bool s_connected;
 
-// Ids of recent QoS 1 messages the hub acknowledged (MQTT_EVENT_PUBLISHED)
-// or the client gave up on (MQTT_EVENT_DELETED). Written on the MQTT task,
-// read by the sender task; the sender checks every second and only a few
-// messages are in flight, so a short ring is plenty.
+// Ids of recent QoS 1 messages the hub acknowledged (MQTT_EVENT_PUBLISHED) or the client gave up on
+// (MQTT_EVENT_DELETED).
 #define MSG_RING 32
 static portMUX_TYPE s_msg_mux = portMUX_INITIALIZER_UNLOCKED;
 static int s_acked[MSG_RING], s_acked_head;
@@ -379,6 +377,11 @@ esp_err_t telemetry_azure_publish(const char *json_body, size_t len, bool idle, 
     return ESP_OK;
 }
 
+bool telemetry_azure_is_connected(void)
+{
+    return s_connected;
+}
+
 azure_msg_state_t telemetry_azure_msg_state(int msg_id)
 {
     if (ring_has(s_acked, msg_id)) {
@@ -409,6 +412,11 @@ azure_msg_state_t telemetry_azure_msg_state(int msg_id)
 {
     (void)msg_id;
     return AZURE_MSG_LOST;
+}
+
+bool telemetry_azure_is_connected(void)
+{
+    return true;
 }
 
 void telemetry_azure_set_command_handler(azure_command_handler_t handler)

@@ -87,13 +87,8 @@ static void scan(int *highest, int *lowest, int *non_empty)
     closedir(dir);
 }
 
-// ESP-IDF's card init always probes for SDIO first (CMD52, CMD5). This
-// SDHC card answers those with "illegal command" as it should, but then
-// carries the illegal-command flag over into its reply to the next command
-// (CMD59, CRC on), so the init aborts. A raw probe showed the card fine with
-// the plain memory-card sequence (CMD0/8/59/55/41/58). So the SDIO commands
-// never go out: they're answered locally with ESP_ERR_NOT_SUPPORTED, which
-// sdmmc treats as "not an IO card" in SPI mode.
+// ESP-IDF probes for SDIO first (CMD52/CMD5); this card then fails the next command, so those two
+// are answered locally with ESP_ERR_NOT_SUPPORTED ("not an IO card") and never sent.
 static esp_err_t do_transaction_no_sdio(int slot, sdmmc_command_t *cmd)
 {
     if (cmd->opcode == 52 || cmd->opcode == 5) { // IO_RW_DIRECT, IO_SEND_OP_COND
