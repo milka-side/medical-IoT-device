@@ -1,6 +1,7 @@
 node_modules/
 __pycache__/
 .azure.env
+.appservice.env
 # Saved measurement records - patient data, never commit
 web/data/
 # Azure Function local build artifacts

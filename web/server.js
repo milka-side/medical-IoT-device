@@ -1,6 +1,7 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
 
 const hub = require('./src/hub');
@@ -15,6 +16,8 @@ history.setNotifier((payload) => hub.broadcast(payload));
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
 const API_KEY = process.env.API_KEY || '';
+// Dashboard password (HTTP Basic, any user name). Empty = no password, for the laptop.
+const DASHBOARD_PASSWORD = process.env.DASHBOARD_PASSWORD || '';
 const MAX_BODY = 256 * 1024;
 // Whole SD file being assembled from the device's pieces (a 10-min ECG is
 // ~0.5 MB); anything larger is refused rather than held in memory.
@@ -78,9 +81,29 @@ function serveStatic(req, res) {
   });
 }
 
+function sameSecret(a, b) {
+  const x = crypto.createHash('sha256').update(String(a)).digest();
+  const y = crypto.createHash('sha256').update(String(b)).digest();
+  return crypto.timingSafeEqual(x, y);
+}
+
+function dashboardAuthorized(req) {
+  if (!DASHBOARD_PASSWORD) return true;
+  const m = /^Basic (.+)$/.exec(req.headers.authorization || '');
+  if (!m) return false;
+  const decoded = Buffer.from(m[1], 'base64').toString('utf8');
+  return sameSecret(decoded.slice(decoded.indexOf(':') + 1), DASHBOARD_PASSWORD);
+}
+
 const server = http.createServer(async (req, res) => {
   const reqUrl = new URL(req.url, 'http://x');
   const { pathname } = reqUrl;
+
+  // The device's upload has its own X-API-Key; health stays open for the host's probe.
+  if (pathname !== '/api/sd-upload' && pathname !== '/api/health' && !dashboardAuthorized(req)) {
+    res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="Medical IoT", charset="UTF-8"' });
+    return res.end('Потрібен пароль');
+  }
 
   if (req.method === 'OPTIONS') {
     res.writeHead(204, {
@@ -94,7 +117,7 @@ const server = http.createServer(async (req, res) => {
   if (pathname.startsWith('/api/') && req.method === 'POST') {
     // X-API-Key guards only what the device sends (the dashboard page can't hold a secret).
     const deviceEndpoint = pathname === '/api/sd-upload';
-    if (deviceEndpoint && API_KEY && req.headers['x-api-key'] !== API_KEY) {
+    if (deviceEndpoint && API_KEY && !sameSecret(req.headers['x-api-key'] || '', API_KEY)) {
       return sendJson(res, 401, { error: 'невірний або відсутній X-API-Key' });
     }
     let body;
@@ -245,7 +268,7 @@ const server = http.createServer(async (req, res) => {
   sendJson(res, 404, { error: 'not found' });
 });
 
-const wss = new WebSocketServer({ server, path: '/ws' });
+const wss = new WebSocketServer({ server, path: '/ws', verifyClient: ({ req }) => dashboardAuthorized(req) });
 wss.on('connection', (ws) => hub.addClient(ws));
 
 startAzureIngest(hub);
@@ -255,5 +278,6 @@ server.listen(PORT, HOST, () => {
   console.log(`Панель: http://localhost:${PORT}`);
   console.log(`Файли з SD-картки: POST http://<IP цього комп'ютера>:${PORT}/api/sd-upload`);
   if (API_KEY) console.log('Увімкнено перевірку API-Key');
+  if (DASHBOARD_PASSWORD) console.log('Панель захищено паролем');
   console.log(ecgAnalysis.isConfigured() ? '[analysis] аналіз ЕКГ іде в Azure Function' : '[analysis] AZURE_ECG_ANALYSIS_URL не задано — аналіз ЕКГ вимкнено');
 });

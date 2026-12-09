@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "esp_crt_bundle.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
 
@@ -29,7 +30,7 @@ static esp_err_t on_http_event(esp_http_client_event_t *evt)
 esp_err_t telemetry_http_upload_part(const char *file_name, int part, bool last, uint32_t boot_id,
                                      long long uptime_s, const char *data, size_t len)
 {
-    // CONFIG_MIOT_SERVER_URL is the laptop's server ("http://host:port", any
+    // CONFIG_MIOT_SERVER_URL is the server ("http(s)://host[:port]", any
     // "/api/..." suffix is dropped) -> "http://host:port/api/sd-upload?...".
     const char *base = CONFIG_MIOT_SERVER_URL;
     const char *api = strstr(base, "/api/");
@@ -44,6 +45,8 @@ esp_err_t telemetry_http_upload_part(const char *file_name, int part, bool last,
         .method = HTTP_METHOD_POST,
         .timeout_ms = 10000,
         .event_handler = on_http_event,
+        // Lets the server URL be https:// (the Azure App Service); ignored for http://.
+        .crt_bundle_attach = esp_crt_bundle_attach,
     };
     esp_http_client_handle_t client = esp_http_client_init(&config);
     if (client == NULL) {
