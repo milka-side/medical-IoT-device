@@ -87,12 +87,25 @@ function sameSecret(a, b) {
   return crypto.timingSafeEqual(x, y);
 }
 
-function dashboardAuthorized(req) {
-  if (!DASHBOARD_PASSWORD) return true;
+// After a Basic login the browser also gets a session cookie: Safari doesn't send
+// Basic credentials on the WebSocket upgrade, but it does send cookies.
+const SESSION_COOKIE = 'miot_session';
+const sessionToken = () => crypto.createHmac('sha256', DASHBOARD_PASSWORD).update('dashboard-session').digest('hex');
+
+function cookieAuthorized(req) {
+  const m = new RegExp(`(?:^|;\\s*)${SESSION_COOKIE}=([0-9a-f]+)`).exec(req.headers.cookie || '');
+  return !!m && sameSecret(m[1], sessionToken());
+}
+
+function basicAuthorized(req) {
   const m = /^Basic (.+)$/.exec(req.headers.authorization || '');
   if (!m) return false;
   const decoded = Buffer.from(m[1], 'base64').toString('utf8');
   return sameSecret(decoded.slice(decoded.indexOf(':') + 1), DASHBOARD_PASSWORD);
+}
+
+function dashboardAuthorized(req) {
+  return !DASHBOARD_PASSWORD || cookieAuthorized(req) || basicAuthorized(req);
 }
 
 const server = http.createServer(async (req, res) => {
@@ -103,6 +116,9 @@ const server = http.createServer(async (req, res) => {
   if (pathname !== '/api/sd-upload' && pathname !== '/api/health' && !dashboardAuthorized(req)) {
     res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="Medical IoT", charset="UTF-8"' });
     return res.end('Потрібен пароль');
+  }
+  if (DASHBOARD_PASSWORD && !cookieAuthorized(req) && basicAuthorized(req)) {
+    res.setHeader('Set-Cookie', `${SESSION_COOKIE}=${sessionToken()}; Path=/; Max-Age=2592000; HttpOnly; SameSite=Strict${req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : ''}`);
   }
 
   if (req.method === 'OPTIONS') {
