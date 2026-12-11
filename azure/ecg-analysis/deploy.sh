@@ -1,12 +1,9 @@
 #!/usr/bin/env bash
-# Deploys the ECG analysis Azure Function (Flex Consumption, Python 3.11). Needs Azure CLI + az login.
-# Usage: APP=<unique-name> ./deploy.sh [RG=..] [LOCATION=..]; prints the lines for web/.azure.env.
 set -euo pipefail
 
 APP="${APP:?set APP to a globally unique function app name, e.g. medical-iot-ecg-$RANDOM}"
 RG="${RG:-medical-iot-rg}"
 LOCATION="${LOCATION:-northeurope}"
-# Storage account names: 3-24 lowercase letters/digits, globally unique.
 STORAGE="${STORAGE:-$(echo "${APP}st" | tr -cd 'a-z0-9' | cut -c1-24)}"
 
 cd "$(dirname "$0")"
@@ -32,7 +29,6 @@ az functionapp deployment source config-zip --name "$APP" --resource-group "$RG"
 rm -f app.zip
 
 HOST=$(az functionapp show --name "$APP" --resource-group "$RG" --query defaultHostName --output tsv)
-# Right after a deploy the function may not be indexed yet: retry for ~2 min.
 KEY=""
 for _ in $(seq 1 12); do
   KEY=$(az functionapp function keys list --name "$APP" --resource-group "$RG" \

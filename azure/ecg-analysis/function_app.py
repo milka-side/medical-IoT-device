@@ -1,6 +1,3 @@
-"""Azure Function POST /api/analyze-ecg: body {"fs": 200, "samples": [...]}, reply = analysis JSON.
-Called by web/server.js for "Аналіз ЕКГ"; protected by the function key."""
-
 import json
 import logging
 
@@ -10,7 +7,7 @@ from ecg_analysis import analyze
 
 app = func.FunctionApp(http_auth_level=func.AuthLevel.FUNCTION)
 
-MAX_SAMPLES = 30 * 60 * 1000  # 30 min at 1 kHz - far above a 10-min recording at 200 Hz
+MAX_SAMPLES = 30 * 60 * 1000
 
 
 def _json(status, payload):
@@ -32,7 +29,7 @@ def analyze_ecg(req: func.HttpRequest) -> func.HttpResponse:
         return _json(413, {"error": "запис завеликий"})
     try:
         result = analyze(samples, fs)
-    except Exception as e:  # never return a stack trace to the caller
+    except Exception as e:
         logging.exception("ECG analysis failed")
         return _json(500, {"error": f"помилка аналізу: {type(e).__name__}"})
     logging.info("ECG analysed: %.0f s, verdict %s", result.get("duration_s") or 0, result["verdict"]["status"])

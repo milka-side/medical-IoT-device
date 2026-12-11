@@ -1,19 +1,15 @@
-"""ECG analysis: a quality check, then three analyses - rhythm (arrhythmias), heart rate variability and
-the amplitude-time analysis of the averaged complex (PR, QRS, QT/QTc).
-NeuroKit2 for signal processing; teaching project, not a diagnosis."""
-
 import math
 
 import numpy as np
 import neurokit2 as nk
 
-WINDOW_S = 10            # quality is judged per 10-second window
-MIN_TOTAL_S = 30         # shorter recordings are not analysed at all
-MIN_USABLE_S = 30        # at least this much clean ECG is needed
-GOOD_FRACTION = 0.8      # >= 80 % usable windows = "good", otherwise "partial"
-HR_MIN, HR_MAX = 30, 220             # plausible beat-to-beat heart rate, bpm
+WINDOW_S = 10
+MIN_TOTAL_S = 30
+MIN_USABLE_S = 30
+GOOD_FRACTION = 0.8
+HR_MIN, HR_MAX = 30, 220
 RR_MIN_MS, RR_MAX_MS = 60000 / HR_MAX, 60000 / HR_MIN
-MIN_BEAT_CORR = 0.75                 # real QRS complexes look alike; noise "beats" don't
+MIN_BEAT_CORR = 0.75
 QRS_BEFORE_S, QRS_AFTER_S = 0.08, 0.12
 MAX_TACHOGRAM_POINTS = 2000
 PAUSE_MS, MAX_PAUSE_MS = 2000, 6000
@@ -30,7 +26,6 @@ def _round(x, nd=1):
 
 
 def _beat_similarity(seg, peaks, fs):
-    """Mean correlation of each QRS with the window's median QRS (real ECG > 0.9, noise is random)."""
     before, after = int(QRS_BEFORE_S * fs), int(QRS_AFTER_S * fs)
     beats = [seg[p - before:p + after] for p in peaks if p - before >= 0 and p + after <= len(seg)]
     if len(beats) < 4:
@@ -47,7 +42,6 @@ def _beat_similarity(seg, peaks, fs):
 
 
 def _window_quality(cleaned, fs):
-    """Per-window usability: NeuroKit2 quality index, plausible beat count and look-alike QRS complexes."""
     win = int(WINDOW_S * fs)
     windows = []
     for start in range(0, len(cleaned) - win + 1, win):
@@ -59,7 +53,7 @@ def _window_quality(cleaned, fs):
             continue
         try:
             q = nk.ecg_quality(seg, sampling_rate=fs, method="zhao2018", approach="fuzzy")
-        except Exception:  # too few beats for the index to be computed
+        except Exception:
             q = "Unacceptable"
         entry["quality"] = str(q)
         try:
@@ -81,7 +75,6 @@ def _window_quality(cleaned, fs):
 
 
 def _rr_runs(peaks, fs, usable_mask):
-    """RR intervals (ms) between consecutive beats in usable windows; each unbroken stretch is a run."""
     runs, run = [], []
     for a, b in zip(peaks[:-1], peaks[1:]):
         rr = (b - a) * 1000.0 / fs
@@ -97,7 +90,6 @@ def _rr_runs(peaks, fs, usable_mask):
 
 
 def _feature(name, value, unit, norm=None, lo=None, hi=None, note=None, nd=0, hint=None):
-    """One diagnostic feature: value, reference range and the assessment against it."""
     v = _round(value, nd)
     if v is None:
         status = "info" if note else "na"
@@ -125,8 +117,6 @@ def _corr(a, b):
 
 
 def _premature_beats(runs, sig, fs, template):
-    """Premature beats: RR < 80 % of the local median, followed by a longer (compensatory) RR.
-    A QRS unlike the template (r < 0.8) suggests a ventricular origin, otherwise supraventricular."""
     before, after = int(QRS_BEFORE_S * fs), int(QRS_AFTER_S * fs)
     found = []
     for run in runs:
@@ -142,20 +132,16 @@ def _premature_beats(runs, sig, fs, template):
 
 
 def _pre_window(rr_med_ms, fs):
-    """Samples before R where the P wave lies: from 250 ms (or 45 % of RR at fast rates) to 80 ms before R,
-    i.e. ending before the QRS onset, which is identical in every beat and would fake a P."""
     return int(min(0.25, 0.45 * rr_med_ms / 1000.0) * fs), int(0.08 * fs)
 
 
 def _p_wave_fraction(sig, peaks, rr_med_ms, fs):
-    """Share of QRS complexes preceded by the patient's own P wave: the averaged pre-QRS segment must
-    hold a clear P (> 5 % of R), and each beat's pre-QRS segment must resemble it (r > 0.3)."""
     a, b = _pre_window(rr_med_ms, fs)
     segs = [sig[p - a:p - b] for p in peaks if p - a >= 0]
     if len(segs) < 10:
         return None
     segs = np.vstack(segs)
-    segs = segs - np.linspace(segs[:, :1], segs[:, -1:], segs.shape[1], axis=1)[..., 0]  # remove drift
+    segs = segs - np.linspace(segs[:, :1], segs[:, -1:], segs.shape[1], axis=1)[..., 0]
     template = np.median(segs, axis=0)
     r_amp = float(np.median(np.abs(sig[peaks]))) or 1.0
     if np.ptp(template) < 0.05 * r_amp:
@@ -180,7 +166,7 @@ def _rhythm_analysis(rr_all, nn, p_frac, premature, pauses, mean_hr, hr_min, hr_
         _feature("Паузи RR > 2 с", pauses, "", "0", None, 0),
     ]
 
-    atrial = p_frac is not None and p_frac >= 0.8      # a P wave before (almost) every QRS
+    atrial = p_frac is not None and p_frac >= 0.8
     af_like = not atrial and cv > 0.1 and nrmssd > 0.1
     found, level = [], "norm"
     if atrial:
@@ -219,8 +205,6 @@ def _rhythm_analysis(rr_all, nn, p_frac, premature, pauses, mean_hr, hr_min, hr_
     }
 
 
-# ---------- Heart rate variability ----------
-
 def _hrv_analysis(nn, nn_runs, sinus):
     succ = np.concatenate([np.diff(r) for r in nn_runs if len(r) > 1]) if nn_runs else np.array([])
     sdnn = float(np.std(nn, ddof=1))
@@ -244,10 +228,7 @@ def _hrv_analysis(nn, nn_runs, sinus):
             "features": features, "conclusion": conclusion, "level": level}
 
 
-# ---------- Amplitude-time analysis of the averaged complex ----------
-
 def _qrs_bounds(beat, r, fs):
-    """QRS onset/offset on the averaged beat: where the slope falls below 15 % of its maximum around R."""
     d = np.abs(np.gradient(beat))
     w = int(0.12 * fs)
     lo, hi = max(1, r - w), min(len(beat) - 2, r + w)
@@ -262,8 +243,6 @@ def _qrs_bounds(beat, r, fs):
 
 
 def _p_onset(beat, q_on, r, rr_med_ms, fs):
-    """P onset on the averaged beat: the largest bump before the QRS, measured from the level just before
-    it, starts where it rises above 20 % of its height. None unless the bump is clear and complete."""
     a, _ = _pre_window(rr_med_ms, fs)
     lo, hi = max(0, r - a), q_on - int(0.02 * fs)
     if hi - lo < int(0.06 * fs):
@@ -282,8 +261,6 @@ def _p_onset(beat, q_on, r, rr_med_ms, fs):
 
 
 def _t_end(beat, q_off, r, base, fs):
-    """End of the T wave (either polarity) by the tangent method: the steepest slope after the T peak,
-    extended to the baseline."""
     lo, hi = q_off + int(0.04 * fs), min(len(beat) - 2, r + int(0.45 * fs))
     if hi - lo < int(0.08 * fs):
         return None
@@ -294,7 +271,7 @@ def _t_end(beat, q_off, r, base, fs):
     slope = np.gradient(beat)
     if hi - k < 3:
         return None
-    j = k + int(np.argmax(-np.sign(amp) * slope[k:hi]))  # steepest return towards the baseline
+    j = k + int(np.argmax(-np.sign(amp) * slope[k:hi]))
     if slope[j] == 0:
         return None
     end = j + (base - beat[j]) / slope[j]
@@ -350,7 +327,6 @@ def analyze(samples, fs):
         return result
 
     cleaned = nk.ecg_clean(sig, sampling_rate=fs, method="neurokit")
-    # Lead I can be mostly negative (vertical heart axis): flip it for beat detection.
     try:
         flipped, _ = nk.ecg_invert(cleaned, sampling_rate=fs)
     except Exception:
@@ -392,11 +368,10 @@ def analyze(samples, fs):
     template = _qrs_template(work, peaks[usable_mask[peaks]], fs)
     premature = _premature_beats(runs, work, fs, template)
     prem_idx = {b["index"] for b in premature}
-    # NN = normal-to-normal: drop the intervals into and out of each premature beat.
     nn_runs, cur = [], []
     for run in runs:
         for k, (idx, v) in enumerate(run):
-            prev = run[k - 1][0] if k else None  # interval = prev beat -> this beat
+            prev = run[k - 1][0] if k else None
             if idx in prem_idx or (prev is not None and prev in prem_idx):
                 if len(cur) > 1:
                     nn_runs.append(cur)
