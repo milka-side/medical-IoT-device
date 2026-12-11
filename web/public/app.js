@@ -728,27 +728,40 @@ function featureValue(f) {
   return `${v}${f.unit ? ` ${f.unit}` : ''}${f.note ? ` (${f.note})` : ''}`;
 }
 
-// One analysis type: method, a table of its diagnostic features against the norms, and the conclusion.
+// Arrhythmia detection: the conclusion in medical terms and in plain words, the features against
+// their norms, the RR chart, and the criteria for a doctor.
 function analysisSection(an) {
   const sec = node('div', 'an-section');
-  sec.append(node('h3', null, an.title), node('div', 'an-method', an.method));
+  sec.append(node('h3', null, an.title));
+  const res = node('div', `an-result ${an.level || ''}`);
+  res.append(node('div', 'an-label', 'Висновок'), node('div', 'an-conclusion', an.conclusion));
+  if (an.explanation) res.append(node('div', 'an-label', 'Простими словами'), node('div', 'an-plain', an.explanation));
+  sec.append(res);
+
   const table = node('table', 'an-table');
   const head = node('tr');
-  for (const h of ['Діагностична ознака', 'Значення', 'Норма', 'Оцінка']) head.append(node('th', null, h));
+  for (const h of ['Ознака', 'Значення', 'Норма', 'Оцінка']) head.append(node('th', null, h));
   table.append(head);
   for (const f of an.features) {
     const tr = node('tr');
     const [label, cls] = FEATURE_STATUS[f.status] || ['', ''];
-    tr.append(node('td', null, f.name), node('td', 'num', featureValue(f)), node('td', 'muted-cell', f.norm || '—'),
-      node('td', `st ${cls}`, label));
+    const name = node('td', null, f.name);
+    if (f.hint) name.append(node('div', 'an-hint', f.hint));
+    tr.append(name, node('td', 'num', featureValue(f)), node('td', 'muted-cell', f.norm || '—'), node('td', `st ${cls}`, label));
     table.append(tr);
   }
-  sec.append(table, node('div', 'an-conclusion', an.conclusion));
+  sec.append(table);
   if (an.id === 'rhythm') {
-    sec.append(node('div', 'chart-title', 'Інтервали RR протягом запису, мс (різкі провали — передчасні скорочення)'));
+    sec.append(node('div', 'chart-title',
+      'Інтервали між ударами серця (RR), мс, протягом запису. Рівна смуга — рівний ритм; червоні точки — позачергові удари.'));
     const c = node('canvas', 'an-chart');
     c.dataset.chart = an.id;
     sec.append(c);
+  }
+  if (an.method) {
+    const d = node('details', 'an-method');
+    d.append(node('summary', null, 'Як це визначається (критерії для лікаря)'), node('div', null, an.method));
+    sec.append(d);
   }
   return sec;
 }
@@ -801,7 +814,8 @@ function drawSeries(c, ys, xs, color) {
   ctx.stroke();
   ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--muted');
   ctx.font = `${11 * dpr}px system-ui`;
-  return { ctx, lo, hi, dpr, h, px };
+  const py = (y) => h - pad - ((y - lo) / span) * (h - 2 * pad);
+  return { ctx, lo, hi, dpr, h, px, py };
 }
 
 function drawAnalysisCharts() {
@@ -820,6 +834,14 @@ function drawAnalysisCharts() {
       if (r) {
         r.ctx.fillText(`${Math.round(r.hi)}`, 4 * r.dpr, 12 * r.dpr);
         r.ctx.fillText(`${Math.round(r.lo)}`, 4 * r.dpr, r.h - 4 * r.dpr);
+        r.ctx.fillStyle = css.getPropertyValue('--warn'); // premature beats: the short RR that ends on them
+        for (const t of a.premature_beats_s || []) {
+          const pt = a.tachogram.find((p) => Math.abs(p.t_s - t) < 0.05);
+          if (!pt) continue;
+          r.ctx.beginPath();
+          r.ctx.arc(r.px(pt.t_s), r.py(pt.rr_ms), 3.5 * r.dpr, 0, 2 * Math.PI);
+          r.ctx.fill();
+        }
       }
     }
   }
