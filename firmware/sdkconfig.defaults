@@ -1,49 +1,31 @@
-# Target: Seeed XIAO ESP32-C6 ("ESP32_C6 speed studio" on the schematic)
 CONFIG_IDF_TARGET="esp32c6"
 
-# Give the HTTP client / Wi-Fi events enough stack headroom
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
 
-# Default single-app partition table (factory=1MB) is too small once Wi-Fi+HTTP client+mbedTLS are
-# linked in - use a bigger app partition.
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 CONFIG_PARTITION_TABLE_FILENAME="partitions.csv"
 
-# Console on USB-Serial-JTAG only: UART0 TX (GPIO16) is the ADS1293 DRDY pin.
 CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
 
-# Power management (power.c): CPU 40-160 MHz. Light sleep is off - the Azure connection dropped
-# in it on battery; MIOT_LIGHT_SLEEP turns it back on for experiments.
 CONFIG_PM_ENABLE=y
 CONFIG_FREERTOS_USE_TICKLESS_IDLE=y
 CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION=y
-# Keep GPIO levels in light sleep: SD and ADS1293 chip-selects must stay high.
 # CONFIG_PM_SLP_DISABLE_GPIO is not set
 
-# Calibration (2026-11-08, healthy adult at rest): MAX30102 LEDs are fitted swapped;
-# SpO2 = A - 25*R from one point (R 0.652 -> 98 %), valid near normal saturation only.
 CONFIG_MIOT_MAX30102_LEDS_SWAPPED=y
 CONFIG_MIOT_SPO2_COEF_A_X100=11430
 CONFIG_MIOT_SPO2_COEF_B_X100=2500
 
-# Board (ESP32-C6FH4) has 4MB flash - confirmed via `esptool flash_id`.
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 CONFIG_ESPTOOLPY_FLASHSIZE="4MB"
 
-# Local dev defaults (edit with `idf.py menuconfig` -> Medical IoT Device,
-# or change below) - open guest Wi-Fi, no password.
 CONFIG_MIOT_WIFI_SSID="UCU_Guest"
 CONFIG_MIOT_WIFI_PASSWORD=""
-# Laptop running web/server.js - used only for "Завантажити дані з SD".
 CONFIG_MIOT_SERVER_URL="http://10.10.245.218:3000"
 
-# microSD logging (sd_logger.c): long file names (meas_00001.jsonl),
-# name buffer on the heap rather than the task stack.
 CONFIG_FATFS_LFN_HEAP=y
 
-# Azure QoS 1: the MQTT client retries an unacknowledged message for 10 s, then reports
-# MQTT_EVENT_DELETED and the firmware keeps a copy for the SD card. Incremental message ids.
 CONFIG_MQTT_USE_CUSTOM_CONFIG=y
 CONFIG_MQTT_OUTBOX_EXPIRED_TIMEOUT_MS=10000
 CONFIG_MQTT_REPORT_DELETED_MESSAGES=y
