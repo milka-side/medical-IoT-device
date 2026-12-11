@@ -720,18 +720,38 @@ async function runAnalysis() {
   }
 }
 
-function fmtNum(v, unit, digits = 0) {
-  return typeof v === 'number' ? `${v.toFixed(digits)}${unit ? ` ${unit}` : ''}` : '—';
+const FEATURE_STATUS = { norm: ['у нормі', 'ok'], low: ['нижче норми', 'off'], high: ['вище норми', 'off'], abn: ['відхилення', 'off'], info: ['', ''], na: ['не визначено', ''] };
+
+function featureValue(f) {
+  if (typeof f.value !== 'number') return f.note || '—';
+  const v = Number.isInteger(f.value) ? String(f.value) : f.value.toFixed(f.value < 10 ? 2 : 1);
+  return `${v}${f.unit ? ` ${f.unit}` : ''}${f.note ? ` (${f.note})` : ''}`;
 }
 
-function metric(label, value, unit, note) {
-  const m = node('div', 'metric');
-  m.append(node('div', 'm-label', label));
-  const v = node('div', 'm-value', value);
-  if (unit && value !== '—') v.append(node('small', null, unit));
-  m.append(v);
-  if (note) m.append(node('div', 'm-note', note));
-  return m;
+// One analysis type: method, a table of its diagnostic features against the norms, and the conclusion.
+function analysisSection(an) {
+  const sec = node('div', 'an-section');
+  sec.append(node('h3', null, an.title), node('div', 'an-method', an.method));
+  const table = node('table', 'an-table');
+  const head = node('tr');
+  for (const h of ['Діагностична ознака', 'Значення', 'Норма', 'Оцінка']) head.append(node('th', null, h));
+  table.append(head);
+  for (const f of an.features) {
+    const tr = node('tr');
+    const [label, cls] = FEATURE_STATUS[f.status] || ['', ''];
+    tr.append(node('td', null, f.name), node('td', 'num', featureValue(f)), node('td', 'muted-cell', f.norm || '—'),
+      node('td', `st ${cls}`, label));
+    table.append(tr);
+  }
+  sec.append(table, node('div', 'an-conclusion', an.conclusion));
+  if (an.id === 'hrv' || an.id === 'complex') {
+    const title = an.id === 'hrv' ? 'Інтервали RR протягом запису, мс' : 'Усереднений кардіокомплекс: межі P (зелені), QRS (червоні), кінець T (фіолетова)';
+    sec.append(node('div', 'chart-title', title));
+    const c = node('canvas', 'an-chart');
+    c.dataset.chart = an.id;
+    sec.append(c);
+  }
+  return sec;
 }
 
 function renderAnalysis(a) {
@@ -745,33 +765,16 @@ function renderAnalysis(a) {
   for (const reason of v.reasons || []) ul.append(node('li', null, reason));
   box.append(ul);
 
-  const metrics = $('analysis-metrics');
-  metrics.replaceChildren();
-  const flags = $('analysis-flags');
-  flags.replaceChildren();
-  const usable = v.status !== 'unusable' && a.heart_rate;
-  if (usable) {
-    const hr = a.heart_rate, hrv = a.hrv, iv = a.intervals || {};
-    metrics.append(
-      metric('Пульс з ЕКГ, середній', fmtNum(hr.mean), 'уд/хв', `мін ${fmtNum(hr.min)} · макс ${fmtNum(hr.max)}`),
-      metric('Ударів проаналізовано', String(a.beats)),
-      metric('Інтервал RR, середній', fmtNum(a.rr_ms.mean), 'мс', `${fmtNum(a.rr_ms.min)}–${fmtNum(a.rr_ms.max)} мс`),
-      metric('SDNN', fmtNum(hrv.sdnn_ms, '', 1), 'мс', 'загальна варіабельність'),
-      metric('RMSSD', fmtNum(hrv.rmssd_ms, '', 1), 'мс', 'зміна від удару до удару'),
-      metric('pNN50', fmtNum(hrv.pnn50_pct, '', 1), '%', 'сусідні RR різняться > 50 мс'),
-      metric('Ритм', a.rhythm.regular ? 'регулярний' : 'нерегулярний', '', `коливання RR ${fmtNum(hrv.rr_cv_pct, '%', 1)}`),
-      metric('PR', fmtNum(iv.pr_ms), 'мс', 'орієнтовно'),
-      metric('QRS', fmtNum(iv.qrs_ms), 'мс', 'орієнтовно'),
-      metric('QT / QTc', typeof iv.qt_ms === 'number' ? `${iv.qt_ms} / ${fmtNum(iv.qtc_ms)}` : '—', 'мс', 'орієнтовно, QTc за Базеттом'),
-    );
-    for (const f of a.flags || []) flags.append(node('li', f.code === 'inverted_qrs' ? 'info' : '', f.text));
-    if (!(a.flags || []).length) flags.append(node('li', 'info', 'Відхилень за пульсом і ритмом не виявлено.'));
+  const sections = $('analysis-sections');
+  sections.replaceChildren();
+  if (v.status !== 'unusable') {
+    if (Array.isArray(a.analyses)) a.analyses.forEach((an) => sections.append(analysisSection(an)));
+    else sections.append(node('p', 'muted', 'Цей результат отримано старою версією аналізу — натисніть «Проаналізувати ще раз».'));
   }
-  $('analysis-charts').hidden = !usable;
   const when = a.analyzed_at ? new Date(a.analyzed_at).toLocaleString('uk-UA') : '';
   $('analysis-footer').textContent =
     `Обчислено в Azure Function (${a.library || 'NeuroKit2'})${when ? ` · ${when}` : ''} · запис ${fmtMMSS(a.duration_s || 0)}. ` +
-    'Одне відведення, навчальний пристрій — не для діагностики.';
+    'Одне відведення (I), навчальний пристрій — результати орієнтовні й не є діагнозом.';
   drawAnalysisCharts();
 }
 
@@ -784,47 +787,55 @@ function setupCanvas(c) {
 
 function drawSeries(c, ys, xs, color) {
   const { ctx, w, h, dpr } = setupCanvas(c);
-  if (!ys.length) return;
+  if (!ys.length) return null;
   const lo = Math.min(...ys), hi = Math.max(...ys), span = hi - lo || 1;
   const x0 = xs ? xs[0] : 0, x1 = xs ? xs[xs.length - 1] : ys.length - 1, xspan = x1 - x0 || 1;
   const pad = 10 * dpr;
+  const px = (x) => pad + ((x - x0) / xspan) * (w - 2 * pad);
   ctx.strokeStyle = color;
   ctx.lineWidth = 1.5 * dpr;
   ctx.beginPath();
   ys.forEach((y, i) => {
-    const px = pad + (((xs ? xs[i] : i) - x0) / xspan) * (w - 2 * pad);
     const py = h - pad - ((y - lo) / span) * (h - 2 * pad);
-    i ? ctx.lineTo(px, py) : ctx.moveTo(px, py);
+    i ? ctx.lineTo(px(xs ? xs[i] : i), py) : ctx.moveTo(px(xs ? xs[i] : i), py);
   });
   ctx.stroke();
   ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--muted');
   ctx.font = `${11 * dpr}px system-ui`;
-  return { ctx, lo, hi, dpr };
+  return { ctx, lo, hi, dpr, h, px };
 }
 
 function drawAnalysisCharts() {
   const a = analysisResult;
   if (!a) return;
   const css = getComputedStyle(document.documentElement);
-  // Quality strip: one block per 10-second window.
-  // Resizing a canvas clears it, so a chart without data never shows the previous record's.
-  setupCanvas($('analysis-beat'));
-  setupCanvas($('analysis-rr'));
-  const q = setupCanvas($('analysis-quality'));
+  const q = setupCanvas($('analysis-quality')); // quality strip: one block per 10-second window
   const wins = (a.quality && a.quality.windows) || [];
   wins.forEach((win, i) => {
     q.ctx.fillStyle = win.usable ? css.getPropertyValue('--hr') : css.getPropertyValue('--warn');
-    const x = (i / wins.length) * q.w;
-    q.ctx.fillRect(x, 0, Math.max(1, q.w / wins.length - q.dpr), q.h);
+    q.ctx.fillRect((i / wins.length) * q.w, 0, Math.max(1, q.w / wins.length - q.dpr), q.h);
   });
-  if (a.average_beat && a.average_beat.samples) {
-    drawSeries($('analysis-beat'), a.average_beat.samples, null, css.getPropertyValue('--hr'));
-  }
-  if (a.tachogram && a.tachogram.length) {
-    const r = drawSeries($('analysis-rr'), a.tachogram.map((p) => p.rr_ms), a.tachogram.map((p) => p.t_s), css.getPropertyValue('--spo2'));
-    if (r) {
-      r.ctx.fillText(`${Math.round(r.hi)}`, 4 * r.dpr, 12 * r.dpr);
-      r.ctx.fillText(`${Math.round(r.lo)}`, 4 * r.dpr, $('analysis-rr').height - 4 * r.dpr);
+  for (const c of document.querySelectorAll('#analysis-sections canvas')) {
+    if (c.dataset.chart === 'hrv' && a.tachogram && a.tachogram.length) {
+      const r = drawSeries(c, a.tachogram.map((p) => p.rr_ms), a.tachogram.map((p) => p.t_s), css.getPropertyValue('--spo2'));
+      if (r) {
+        r.ctx.fillText(`${Math.round(r.hi)}`, 4 * r.dpr, 12 * r.dpr);
+        r.ctx.fillText(`${Math.round(r.lo)}`, 4 * r.dpr, r.h - 4 * r.dpr);
+      }
+    }
+    if (c.dataset.chart === 'complex' && a.average_beat && a.average_beat.samples) {
+      const r = drawSeries(c, a.average_beat.samples, null, css.getPropertyValue('--hr'));
+      const m = a.average_beat.markers || {};
+      const colors = { p_on: '#3ddc84', p_off: '#3ddc84', qrs_on: '#ff5252', qrs_off: '#ff5252', t_off: '#b388ff' };
+      if (r) {
+        r.ctx.setLineDash([4 * r.dpr, 4 * r.dpr]);
+        for (const [k, col] of Object.entries(colors)) {
+          if (typeof m[k] !== 'number') continue;
+          r.ctx.strokeStyle = col;
+          r.ctx.beginPath(); r.ctx.moveTo(r.px(m[k]), 0); r.ctx.lineTo(r.px(m[k]), r.h); r.ctx.stroke();
+        }
+        r.ctx.setLineDash([]);
+      }
     }
   }
 }
