@@ -720,38 +720,42 @@ async function runAnalysis() {
   }
 }
 
-const FEATURE_STATUS = { norm: ['у нормі', 'ok'], low: ['нижче норми', 'off'], high: ['вище норми', 'off'], abn: ['відхилення', 'off'], info: ['', ''], na: ['не визначено', ''] };
+const ARROW = { low: ' ↓', high: ' ↑' };
 
-function featureValue(f) {
-  if (typeof f.value !== 'number') return f.note || '—';
-  const v = Number.isInteger(f.value) ? String(f.value) : f.value.toFixed(f.value < 10 ? 2 : 1);
-  return `${v}${f.unit ? ` ${f.unit}` : ''}${f.note ? ` (${f.note})` : ''}`;
+// One diagnostic feature as a tile: value, what it means, the norm; out-of-norm values are highlighted.
+function featureTile(f) {
+  const off = ['low', 'high', 'abn'].includes(f.status);
+  const tile = node('div', `metric${off ? ' off' : ''}`);
+  tile.append(node('div', 'm-label', f.name));
+  const val = node('div', 'm-value');
+  if (typeof f.value === 'number') {
+    val.textContent = Number.isInteger(f.value) ? String(f.value) : f.value.toFixed(1);
+    if (f.unit) val.append(node('small', null, f.unit));
+    if (ARROW[f.status]) val.append(node('small', 'm-arrow', ARROW[f.status]));
+  } else {
+    val.textContent = f.note || 'не виміряно';
+    val.classList.add('m-text');
+  }
+  tile.append(val);
+  const sub = [typeof f.value === 'number' ? f.note : null, f.hint, f.norm ? `норма ${f.norm}` : null].filter(Boolean);
+  if (sub.length) tile.append(node('div', 'm-note', sub.join(' · ')));
+  return tile;
 }
 
-// Arrhythmia detection: the conclusion, the features against their norms and the RR chart.
+const SECTION_CHARTS = {
+  rhythm: 'Інтервали RR протягом запису, мс (червоні точки — екстрасистоли)',
+  complex: 'Усереднений кардіокомплекс: початок P (зелена), межі QRS (червоні), кінець T (фіолетова)',
+};
+
+// One type of analysis: its diagnostic features, the conclusion and its chart.
 function analysisSection(an) {
   const sec = node('div', 'an-section');
   sec.append(node('h3', null, an.title));
-  const res = node('div', `an-result ${an.level || ''}`);
-  res.append(node('div', 'an-label', 'Висновок'), node('div', 'an-conclusion', an.conclusion));
-  sec.append(res);
-
-  const table = node('table', 'an-table');
-  const head = node('tr');
-  for (const h of ['Ознака', 'Значення', 'Норма', 'Оцінка']) head.append(node('th', null, h));
-  table.append(head);
-  for (const f of an.features) {
-    const tr = node('tr');
-    const [label, cls] = FEATURE_STATUS[f.status] || ['', ''];
-    const name = node('td', null, f.name);
-    if (f.hint) name.append(node('div', 'an-hint', f.hint));
-    tr.append(name, node('td', 'num', featureValue(f)), node('td', 'muted-cell', f.norm || '—'), node('td', `st ${cls}`, label));
-    table.append(tr);
-  }
-  sec.append(table);
-  if (an.id === 'rhythm') {
-    sec.append(node('div', 'chart-title',
-      'Інтервали між ударами серця (RR), мс, протягом запису. Рівна смуга — рівний ритм; червоні точки — позачергові удари.'));
+  const tiles = node('div', 'metrics');
+  an.features.forEach((f) => tiles.append(featureTile(f)));
+  sec.append(tiles, node('div', `an-conclusion ${an.level || ''}`, an.conclusion));
+  if (SECTION_CHARTS[an.id]) {
+    sec.append(node('div', 'chart-title', SECTION_CHARTS[an.id]));
     const c = node('canvas', 'an-chart');
     c.dataset.chart = an.id;
     sec.append(c);
@@ -831,6 +835,20 @@ function drawAnalysisCharts() {
           r.ctx.arc(r.px(pt.t_s), r.py(pt.rr_ms), 3.5 * r.dpr, 0, 2 * Math.PI);
           r.ctx.fill();
         }
+      }
+    }
+    if (c.dataset.chart === 'complex' && a.average_beat && a.average_beat.samples) {
+      const r = drawSeries(c, a.average_beat.samples, null, css.getPropertyValue('--hr'));
+      const m = a.average_beat.markers || {};
+      const colors = { p_on: '#3ddc84', qrs_on: '#ff5252', qrs_off: '#ff5252', t_off: '#b388ff' };
+      if (r) {
+        r.ctx.setLineDash([4 * r.dpr, 4 * r.dpr]);
+        for (const [k, col] of Object.entries(colors)) {
+          if (typeof m[k] !== 'number') continue;
+          r.ctx.strokeStyle = col;
+          r.ctx.beginPath(); r.ctx.moveTo(r.px(m[k]), 0); r.ctx.lineTo(r.px(m[k]), r.h); r.ctx.stroke();
+        }
+        r.ctx.setLineDash([]);
       }
     }
   }
