@@ -744,9 +744,8 @@ function analysisSection(an) {
     table.append(tr);
   }
   sec.append(table, node('div', 'an-conclusion', an.conclusion));
-  if (an.id === 'hrv' || an.id === 'complex') {
-    const title = an.id === 'hrv' ? 'Інтервали RR протягом запису, мс' : 'Усереднений кардіокомплекс: межі P (зелені), QRS (червоні), кінець T (фіолетова)';
-    sec.append(node('div', 'chart-title', title));
+  if (an.id === 'rhythm') {
+    sec.append(node('div', 'chart-title', 'Інтервали RR протягом запису, мс (різкі провали — передчасні скорочення)'));
     const c = node('canvas', 'an-chart');
     c.dataset.chart = an.id;
     sec.append(c);
@@ -816,25 +815,11 @@ function drawAnalysisCharts() {
     q.ctx.fillRect((i / wins.length) * q.w, 0, Math.max(1, q.w / wins.length - q.dpr), q.h);
   });
   for (const c of document.querySelectorAll('#analysis-sections canvas')) {
-    if (c.dataset.chart === 'hrv' && a.tachogram && a.tachogram.length) {
+    if (c.dataset.chart === 'rhythm' && a.tachogram && a.tachogram.length) {
       const r = drawSeries(c, a.tachogram.map((p) => p.rr_ms), a.tachogram.map((p) => p.t_s), css.getPropertyValue('--spo2'));
       if (r) {
         r.ctx.fillText(`${Math.round(r.hi)}`, 4 * r.dpr, 12 * r.dpr);
         r.ctx.fillText(`${Math.round(r.lo)}`, 4 * r.dpr, r.h - 4 * r.dpr);
-      }
-    }
-    if (c.dataset.chart === 'complex' && a.average_beat && a.average_beat.samples) {
-      const r = drawSeries(c, a.average_beat.samples, null, css.getPropertyValue('--hr'));
-      const m = a.average_beat.markers || {};
-      const colors = { p_on: '#3ddc84', p_off: '#3ddc84', qrs_on: '#ff5252', qrs_off: '#ff5252', t_off: '#b388ff' };
-      if (r) {
-        r.ctx.setLineDash([4 * r.dpr, 4 * r.dpr]);
-        for (const [k, col] of Object.entries(colors)) {
-          if (typeof m[k] !== 'number') continue;
-          r.ctx.strokeStyle = col;
-          r.ctx.beginPath(); r.ctx.moveTo(r.px(m[k]), 0); r.ctx.lineTo(r.px(m[k]), r.h); r.ctx.stroke();
-        }
-        r.ctx.setLineDash([]);
       }
     }
   }
