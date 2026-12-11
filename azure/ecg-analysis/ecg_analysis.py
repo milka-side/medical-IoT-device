@@ -187,55 +187,37 @@ def _rhythm_analysis(rr_all, nn, p_frac, premature, pauses, mean_hr, hr_min, hr_
 
     atrial = p_frac is not None and p_frac >= 0.8      # a P wave before (almost) every QRS
     af_like = not atrial and cv > 0.1 and nrmssd > 0.1
-    found, plain, level = [], [], "norm"
+    found, level = [], "norm"
     if atrial:
         if mean_hr < 60:
             found.append("синусова брадикардія")
-            plain.append("Серце б'ється повільніше за 60 уд/хв. У спокої, уві сні чи в тренованих людей це буває нормою.")
             level = "attention"
         elif mean_hr > 100:
             found.append("синусова тахікардія")
-            plain.append("Серце б'ється частіше за 100 уд/хв — так буває при навантаженні, хвилюванні чи температурі.")
             level = "attention"
         else:
             found.append("синусовий ритм")
-            plain.append("Ритм задає природний водій ритму серця, частота нормальна.")
         if spread is not None and spread > 160:
             found.append("синусова аритмія")
-            plain.append("Частота помітно змінюється з диханням — це звичайне явище, особливо в молодих людей.")
     elif af_like:
         found.append("підозра на фібриляцію передсердь (нерегулярні RR без зубців P)")
-        plain.append("Серце б'ється хаотично, без ознак роботи природного водія ритму. Це може бути фібриляція "
-                     "передсердь — покажіть запис лікарю.")
         level = "alert"
     else:
         found.append("ритм не визначено: зубці P чітко не виявлено")
-        plain.append("За цим записом не вдалося впевнено визначити, звідки йде ритм. Спробуйте записати ще раз у спокої.")
         level = "attention"
     if premature and not af_like:
         found.append(f"екстрасистолія — передчасних скорочень: {len(premature)} (надшлуночкові {n_sv}, шлуночкові {n_v})")
-        plain.append(f"Помічено позачергових ударів: {len(premature)}. Поодинокі бувають і в здорових людей; "
-                     "якщо їх багато — варто показати запис лікарю.")
         level = "alert" if level == "alert" else "attention"
     if pauses:
         found.append(f"паузи RR > 2 с: {pauses}")
-        plain.append(f"Були паузи між ударами довші за 2 секунди ({pauses}) — покажіть запис лікарю.")
         level = "alert"
-    if level == "norm":
-        plain.append("Небезпечних порушень ритму не виявлено.")
 
     found[0] += f", ЧСС {mean_hr:.0f} уд/хв"
     conclusion = "; ".join(found)
     return {
         "id": "rhythm", "title": "Детекція аритмій",
-        "method": "R-зубці — NeuroKit2; зубці P — за усередненим шаблоном ділянки перед QRS. Критерії: синусовий ритм — "
-                  "P перед ≥ 80 % QRS; брадикардія < 60, тахікардія > 100 уд/хв; синусова аритмія — коливання NN "
-                  "> 160 мс; фібриляція передсердь — немає P, CV RR > 10 % і нормований RMSSD > 10 %; екстрасистола — "
-                  "RR < 80 % локальної медіани з компенсаторною паузою, шлуночкова — форма QRS відрізняється "
-                  "(кореляція з шаблоном < 0,8); пауза — RR > 2 с.",
         "features": features,
         "conclusion": conclusion[0].upper() + conclusion[1:],
-        "explanation": " ".join(plain),
         "level": level,
     }
 
