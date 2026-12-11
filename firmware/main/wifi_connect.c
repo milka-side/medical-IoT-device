@@ -26,7 +26,6 @@ static volatile bool s_connected = false;
 static bool s_started = false;
 static esp_timer_handle_t s_reconnect_timer;
 
-// After the quick retries run out, keep trying every 10 s forever rather than giving up.
 #define WIFI_RETRY_BACKOFF_US (10LL * 1000 * 1000)
 #define WIFI_START_WAIT_MS    15000
 
@@ -48,7 +47,6 @@ static void event_handler(void *arg, esp_event_base_t event_base, int32_t event_
         } else {
             xEventGroupSetBits(s_wifi_event_group, WIFI_FAIL_BIT);
             ESP_LOGW(TAG, "still disconnected, next attempt in 10 s");
-            // No-op (ESP_ERR_INVALID_STATE) if an attempt is already scheduled.
             esp_timer_start_once(s_reconnect_timer, WIFI_RETRY_BACKOFF_US);
         }
     } else if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
@@ -67,9 +65,9 @@ static void rf_switch_init(void)
         .mode = GPIO_MODE_OUTPUT,
     };
     gpio_config(&io);
-    gpio_set_level(PIN_RF_SWITCH_EN, 0);   // power the switch
-    vTaskDelay(pdMS_TO_TICKS(100));        // same settle delay as Seeed's own example
-    gpio_set_level(PIN_RF_ANT_SELECT, 0);  // built-in ceramic antenna
+    gpio_set_level(PIN_RF_SWITCH_EN, 0);
+    vTaskDelay(pdMS_TO_TICKS(100));
+    gpio_set_level(PIN_RF_ANT_SELECT, 0);
 }
 
 esp_err_t wifi_connect_start(void)
@@ -96,26 +94,21 @@ esp_err_t wifi_connect_start(void)
     wifi_config_t wifi_config = {0};
     strncpy((char *)wifi_config.sta.ssid, CONFIG_MIOT_WIFI_SSID, sizeof(wifi_config.sta.ssid) - 1);
     strncpy((char *)wifi_config.sta.password, CONFIG_MIOT_WIFI_PASSWORD, sizeof(wifi_config.sta.password) - 1);
-    // WIFI_AUTH_OPEN is only the minimum security: the same build joins open or WPA2 networks.
     wifi_config.sta.threshold.authmode = WIFI_AUTH_OPEN;
 
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi_config));
     ESP_ERROR_CHECK(esp_wifi_start());
-    // Cap TX power (units of 0.25 dBm: 60 = 15 dBm, default is ~20 dBm).
     esp_wifi_set_max_tx_power(60);
     s_started = true;
 
     ESP_LOGI(TAG, "connecting to SSID '%s'...", CONFIG_MIOT_WIFI_SSID);
 
-    // Bounded: an AP that associates but never hands out an address (DHCP) must not stall the whole
-    // boot - the sensors and the SD card log work offline too.
     EventBits_t bits = xEventGroupWaitBits(s_wifi_event_group, WIFI_CONNECTED_BIT | WIFI_FAIL_BIT, pdFALSE, pdFALSE,
                                             pdMS_TO_TICKS(WIFI_START_WAIT_MS));
 
     if (bits & WIFI_CONNECTED_BIT) {
         ESP_LOGI(TAG, "connected");
-        // Modem sleep: the radio dozes between beacons while the device is idle.
         esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
         return ESP_OK;
     }
@@ -137,7 +130,7 @@ bool wifi_connect_is_up(void)
 void wifi_connect_set_power_save(bool enable)
 {
     if (!s_started) {
-        return; // Wi-Fi never initialised (calibration mode)
+        return;
     }
     esp_wifi_set_ps(enable ? WIFI_PS_MIN_MODEM : WIFI_PS_NONE);
 }

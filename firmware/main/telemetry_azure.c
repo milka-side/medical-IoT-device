@@ -20,10 +20,8 @@ static const char *TAG = "telemetry_azure";
 #include "mbedtls/md.h"
 #include "mqtt_client.h"
 
-// SAS token lifetime and how long before expiry we reconnect with a new one.
 #define SAS_TTL_S        (24 * 3600)
 #define SAS_RENEW_EARLY_S (15 * 60)
-// Anything before this is "clock not set yet" (SNTP hasn't synced).
 #define MIN_VALID_EPOCH  1700000000
 
 static char s_host[128];
@@ -38,8 +36,6 @@ static char s_topic[192];
 static esp_mqtt_client_handle_t s_client;
 static volatile bool s_connected;
 
-// Ids of recent QoS 1 messages the hub acknowledged (MQTT_EVENT_PUBLISHED) or the client gave up on
-// (MQTT_EVENT_DELETED).
 #define MSG_RING 32
 static portMUX_TYPE s_msg_mux = portMUX_INITIALIZER_UNLOCKED;
 static int s_acked[MSG_RING], s_acked_head;
@@ -65,8 +61,6 @@ static bool ring_has(const int *ring, int msg_id)
 }
 static azure_command_handler_t s_command_handler;
 
-// Direct methods: IoT Hub delivers calls on $iothub/methods/POST/<name>/?$rid=<id>
-// and expects the reply on $iothub/methods/res/<status>/?$rid=<id>.
 #define METHODS_TOPIC     "$iothub/methods/POST/#"
 #define METHODS_PREFIX    "$iothub/methods/POST/"
 
@@ -74,12 +68,11 @@ static void reply_method(const char *rid, int status, const char *json)
 {
     char topic[96];
     snprintf(topic, sizeof(topic), "$iothub/methods/res/%d/?$rid=%s", status, rid);
-    esp_mqtt_client_publish(s_client, topic, json, (int)strlen(json), /*qos=*/0, /*retain=*/0);
+    esp_mqtt_client_publish(s_client, topic, json, (int)strlen(json), 0, 0);
 }
 
 static void handle_method(const char *topic, int topic_len, const char *data, int data_len)
 {
-    // "$iothub/methods/POST/command/?$rid=1"
     char t[128];
     if (topic_len >= (int)sizeof(t)) {
         return;
@@ -122,7 +115,6 @@ void telemetry_azure_set_command_handler(azure_command_handler_t handler)
 }
 static int64_t s_last_idle_us = INT64_MIN / 2;
 
-// "HostName=x.azure-devices.net;DeviceId=y;SharedAccessKey=z" -> fields.
 static bool parse_connection_string(const char *cs)
 {
     s_host[0] = s_device_id[0] = s_key_b64[0] = '\0';
@@ -159,8 +151,6 @@ static bool parse_connection_string(const char *cs)
     return s_host[0] && s_device_id[0] && s_key_b64[0];
 }
 
-// Percent-encode everything except RFC 3986 unreserved characters
-// (same result as JavaScript's encodeURIComponent for ASCII input).
 static bool url_encode(const char *in, char *out, size_t cap)
 {
     static const char hex[] = "0123456789ABCDEF";
@@ -184,7 +174,6 @@ static bool url_encode(const char *in, char *out, size_t cap)
     return true;
 }
 
-// SharedAccessSignature sr=<enc(uri)>&sig=<enc(b64(hmac_sha256(key, enc(uri)\nexpiry)))>&se=<expiry>
 static bool build_sas_token(time_t expiry)
 {
     char resource[200];
@@ -242,7 +231,6 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
         ESP_LOGI(TAG, "connected to Azure IoT Hub %s as %s, listening for direct methods", s_host, s_device_id);
         break;
     case MQTT_EVENT_DATA:
-        // Method calls are tiny - a fragmented (multi-part) one is ignored.
         if (event->current_data_offset == 0 && event->data_len == event->total_data_len && event->topic_len > 0 &&
             strncmp(event->topic, METHODS_PREFIX, strlen(METHODS_PREFIX)) == 0) {
             handle_method(event->topic, event->topic_len, event->data, event->data_len);
@@ -266,8 +254,6 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
                      event->error_handle->esp_transport_sock_errno,
                      strerror(event->error_handle->esp_transport_sock_errno));
         } else if (event->error_handle->error_type == MQTT_ERROR_TYPE_CONNECTION_REFUSED) {
-            // 4 = bad username/password (wrong key or expired/invalid SAS),
-            // 5 = not authorized (device disabled / unknown device id).
             ESP_LOGE(TAG, "connection refused by hub, code %d - check the device connection string",
                      event->error_handle->connect_return_code);
         }
@@ -281,7 +267,6 @@ static void azure_task(void *arg)
 {
     (void)arg;
 
-    // Wall-clock time is needed for the SAS token's expiry.
     esp_sntp_config_t sntp_cfg = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
     esp_netif_sntp_init(&sntp_cfg);
     while (esp_netif_sntp_sync_wait(pdMS_TO_TICKS(10000)) != ESP_OK || time(NULL) < MIN_VALID_EPOCH) {
@@ -297,8 +282,6 @@ static void azure_task(void *arg)
             return;
         }
 
-        // Full config both times: esp_mqtt_set_config() overwrites some
-        // fields (e.g. TLS verification) with whatever is passed in.
         esp_mqtt_client_config_t cfg = {
             .broker.address.uri = s_uri,
             .broker.verification.crt_bundle_attach = esp_crt_bundle_attach,
@@ -323,14 +306,12 @@ static void azure_task(void *arg)
                 ESP_LOGE(TAG, "esp_mqtt_client_start failed: %s", esp_err_to_name(err));
             }
         } else {
-            // Token about to expire: swap in the new one and reconnect.
             esp_mqtt_set_config(s_client, &cfg);
             ESP_LOGI(TAG, "renewing SAS token, reconnecting");
             esp_mqtt_client_disconnect(s_client);
             esp_mqtt_client_reconnect(s_client);
         }
 
-        // Seconds * tick rate, not pdMS_TO_TICKS: ms*Hz would overflow 32 bits.
         vTaskDelay((TickType_t)(SAS_TTL_S - SAS_RENEW_EARLY_S) * configTICK_RATE_HZ);
     }
 }
@@ -345,7 +326,6 @@ esp_err_t telemetry_azure_init(void)
 
     snprintf(s_uri, sizeof(s_uri), "mqtts://%s:8883", s_host);
     snprintf(s_username, sizeof(s_username), "%s/%s/?api-version=2021-04-12", s_host, s_device_id);
-    // $.ct/$.ce mark the body as UTF-8 JSON for IoT Hub routing/queries.
     snprintf(s_topic, sizeof(s_topic), "devices/%s/messages/events/$.ct=application%%2Fjson&$.ce=utf-8",
              s_device_id);
 
@@ -360,17 +340,17 @@ esp_err_t telemetry_azure_publish(const char *json_body, size_t len, bool idle, 
 {
     *out_msg_id = 0;
     if (!s_connected) {
-        return ESP_ERR_INVALID_STATE; // caller keeps measurement data for the SD card
+        return ESP_ERR_INVALID_STATE;
     }
     int64_t now = esp_timer_get_time();
     if (idle && now - s_last_idle_us < (int64_t)CONFIG_MIOT_AZURE_IDLE_PERIOD_S * 1000000) {
-        return ESP_OK; // the dashboard already has this state; next status in a while
+        return ESP_OK;
     }
-    int msg_id = esp_mqtt_client_publish(s_client, s_topic, json_body, (int)len, reliable ? 1 : 0, /*retain=*/0);
+    int msg_id = esp_mqtt_client_publish(s_client, s_topic, json_body, (int)len, reliable ? 1 : 0, 0);
     if (msg_id < 0) {
         return ESP_FAIL;
     }
-    s_last_idle_us = now; // any message restarts the "one a minute" timer
+    s_last_idle_us = now;
     if (reliable) {
         *out_msg_id = msg_id;
     }
@@ -390,7 +370,7 @@ azure_msg_state_t telemetry_azure_msg_state(int msg_id)
     return ring_has(s_lost, msg_id) ? AZURE_MSG_LOST : AZURE_MSG_PENDING;
 }
 
-#else // !CONFIG_MIOT_AZURE_ENABLE
+#else
 
 esp_err_t telemetry_azure_init(void)
 {
@@ -405,7 +385,7 @@ esp_err_t telemetry_azure_publish(const char *json_body, size_t len, bool idle, 
     (void)idle;
     (void)reliable;
     *out_msg_id = 0;
-    return ESP_ERR_NOT_SUPPORTED; // nothing is sent anywhere - measurements go to the SD card
+    return ESP_ERR_NOT_SUPPORTED;
 }
 
 azure_msg_state_t telemetry_azure_msg_state(int msg_id)

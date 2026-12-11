@@ -11,8 +11,6 @@
 
 static const char *TAG = "power";
 
-// Awake period after every reset, so flashing right after a reset works even
-// before the USB connection is detected.
 #define BOOT_AWAKE_US (30LL * 1000 * 1000)
 
 #if CONFIG_PM_ENABLE
@@ -25,7 +23,7 @@ typedef struct {
 
 static awake_lock_t s_measuring = {.name = "measuring"};
 static awake_lock_t s_usb = {.name = "usb_host"};
-static esp_pm_lock_handle_t s_net_lock; // no light sleep while (re)connecting or sending
+static esp_pm_lock_handle_t s_net_lock;
 static bool s_net_held;
 
 static void awake_create(awake_lock_t *l)
@@ -68,14 +66,14 @@ void power_init(void)
     awake_create(&s_measuring);
     awake_create(&s_usb);
     esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "network", &s_net_lock);
-    awake_set(&s_usb, true); // released by power_update() once on battery and past the boot window
+    awake_set(&s_usb, true);
     ESP_LOGI(TAG, "power management on: 40-160 MHz%s", pm.light_sleep_enable ? ", light sleep when idle on battery" : "");
 }
 
 void power_update(bool measuring, bool network_busy)
 {
     if (s_usb.no_sleep == NULL) {
-        return; // esp_pm_configure failed: running at full speed, nothing to switch
+        return;
     }
     awake_set(&s_measuring, measuring);
     if (s_net_lock && network_busy != s_net_held) {
@@ -89,7 +87,7 @@ void power_update(bool measuring, bool network_busy)
     awake_set(&s_usb, usb);
 }
 
-#else // !CONFIG_PM_ENABLE
+#else
 
 void power_init(void)
 {

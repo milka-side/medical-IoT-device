@@ -9,11 +9,8 @@
 
 static const char *TAG = "sd_upload";
 
-// Piece size per HTTP request: big enough that a 10-minute ECG (~0.5 MB) is
-// ~60 requests, small enough to sit in RAM next to Wi-Fi.
 #define PART_SIZE 8192
 
-// Guard against a file that keeps failing to delete being sent forever.
 #define MAX_FILES_PER_RUN 200
 
 static bool upload_file(int index, long size, uint32_t boot_id)
@@ -67,7 +64,7 @@ bool sd_upload_all(uint32_t boot_id)
             return true;
         }
         if (size < 0) {
-            return false; // can't even stat it - leave it alone
+            return false;
         }
         if (size > 0 && !upload_file(index, size, boot_id)) {
             ESP_LOGW(TAG, "upload stopped - the remaining files stay on the card");

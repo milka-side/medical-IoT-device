@@ -14,7 +14,6 @@
 
 static const char *TAG = "ads1293";
 
-// Register addresses (ProtoCentral ads1293 library; check against TI datasheet SNAS602C).
 #define REG_CONFIG          0x00
 #define REG_FLEX_CH1_CN     0x01
 #define REG_FLEX_CH2_CN     0x02
@@ -64,8 +63,6 @@ static const char *TAG = "ads1293";
 static spi_device_handle_t s_spi;
 static SemaphoreHandle_t s_drdy_sem;
 
-// The SD module keeps driving its MISO line even while deselected, so the ADS1293's SDO has its own
-// pin.
 static int s_miso_gpio = -1;
 static int s_bus_miso_gpio = -1;
 static uint32_t s_spiq_in_signal;
@@ -115,8 +112,6 @@ static esp_err_t reg_read(uint8_t addr, uint8_t *value)
     return err;
 }
 
-// Reads `len` consecutive registers starting at `addr` in a single SPI transaction (one CS-low..CS-
-// high window).
 static esp_err_t reg_read_burst(uint8_t addr, uint8_t *out, size_t len)
 {
     uint8_t tx[8] = {0};
@@ -137,7 +132,7 @@ static esp_err_t reg_read_burst(uint8_t addr, uint8_t *out, size_t len)
 esp_err_t ads1293_init(spi_host_device_t host, int cs_gpio, int miso_gpio, int bus_miso_gpio)
 {
     spi_device_interface_config_t devcfg = {
-        .clock_speed_hz = 1 * 1000 * 1000, // ADS1293 SPI max ~2 MHz, stay conservative
+        .clock_speed_hz = 1 * 1000 * 1000,
         .mode = 0,
         .spics_io_num = cs_gpio,
         .queue_size = 4,
@@ -146,7 +141,7 @@ esp_err_t ads1293_init(spi_host_device_t host, int cs_gpio, int miso_gpio, int b
         gpio_config_t miso_conf = {
             .pin_bit_mask = 1ULL << miso_gpio,
             .mode = GPIO_MODE_INPUT,
-            .pull_up_en = GPIO_PULLUP_ENABLE, // SDO is high-Z while CSB is high
+            .pull_up_en = GPIO_PULLUP_ENABLE,
         };
         gpio_config(&miso_conf);
         s_miso_gpio = miso_gpio;
@@ -163,8 +158,6 @@ esp_err_t ads1293_init(spi_host_device_t host, int cs_gpio, int miso_gpio, int b
 
     s_drdy_sem = xSemaphoreCreateBinary();
 
-    // DRDYB is a push-pull output, no pull needed - and ProtoCentral's
-    // README explicitly says to remove any pull-up/down on DRDY.
     gpio_config_t io_conf = {
         .pin_bit_mask = 1ULL << PIN_ADS1293_DRDY,
         .mode = GPIO_MODE_INPUT,
@@ -175,61 +168,44 @@ esp_err_t ads1293_init(spi_host_device_t host, int cs_gpio, int miso_gpio, int b
     gpio_install_isr_service(0);
     gpio_isr_handler_add(PIN_ADS1293_DRDY, drdy_isr_handler, NULL);
 
-    // Make sure we are in config mode (START_CON=0) before touching registers.
     reg_write(REG_CONFIG, 0x00);
 
     uint8_t revid = 0;
     reg_read(REG_REVID, &revid);
     ESP_LOGI(TAG, "REVID = 0x%02X (expect non-zero, non-0xFF if SPI wiring is OK)", revid);
 
-    // Based on ProtoCentral's 3-lead sequence, but trimmed to what this device actually wires up: a
-    // single 3-electrode cable (RA, LA, RL) and only channel 1 (Lead I) is ever read.
-    reg_write(REG_FLEX_CH1_CN, 0x1A);   // IN3-IN2 -> channel 1 (Lead I, upright QRS)
-    reg_write(REG_CMDET_EN, 0x06);      // common-mode from IN2+IN3 only (LA, RA)
-    reg_write(REG_RLD_CN, 0x01);        // RLD amp output -> IN1 (RL electrode)
+    reg_write(REG_FLEX_CH1_CN, 0x1A);
+    reg_write(REG_CMDET_EN, 0x06);
+    reg_write(REG_RLD_CN, 0x01);
 
-    // DC lead-off detection on RA/LA (same LOD_CN/LOD_CURRENT ProtoCentral's v2 library enables by
-    // default) - ERROR_LOD then reports which of the two sensing electrodes has no skin contact.
     reg_write(REG_LOD_CN, 0x00);
-    reg_write(REG_LOD_EN, 0x06);        // IN2 (LA) + IN3 (RA)
+    reg_write(REG_LOD_EN, 0x06);
     reg_write(REG_LOD_CURRENT, 0x04);
 
-    // Verified against ProtoCentral's own ads1293-arduino v2.0 startClock(): force OSC_CN to 0
-    // first, give the crystal 20ms to settle, only then raise STRTCLK (0x04).
     reg_write(REG_OSC_CN, 0x00);
     vTaskDelay(pdMS_TO_TICKS(20));
     reg_write(REG_OSC_CN, 0x04);
 
-    // Bits c / c+3 shut down channel (c+1)'s INA / sigma-delta - channels 2 and 3 are both unused,
-    // so both are powered off (ProtoCentral's 3-lead default only shut down channel 3: 0x24).
     reg_write(REG_AFE_SHDN_CN, 0x36);
-    reg_write(REG_AFE_PACE_CN, 0x01);   // PACE_SHDN - pace channel unused here, shut its AFE down
-    reg_write(REG_R2_RATE, 0x01);       // R2 = 4 (one-hot encoding, see datasheet)
-    reg_write(REG_R3_RATE_CH1, 0x04);   // R3 = 8 -> 102400/(4*4*8) = 800 sps (decimated x4 to 200 Hz)
-    reg_write(REG_DRDYB_SRC, 0x08);     // DRDYB pulses on channel 1 ECG ready
-    reg_write(REG_CH_CNFG, 0x10);       // ECG read-back on channel 1 only
+    reg_write(REG_AFE_PACE_CN, 0x01);
+    reg_write(REG_R2_RATE, 0x01);
+    reg_write(REG_R3_RATE_CH1, 0x04);
+    reg_write(REG_DRDYB_SRC, 0x08);
+    reg_write(REG_CH_CNFG, 0x10);
 
-    // Park in standby until a measurement window opens.
     reg_write(REG_CONFIG, CONFIG_STANDBY);
     ESP_LOGI(TAG, "ADS1293 initialised (standby)");
     return ESP_OK;
 }
 
-// ECG band 0.5-40 Hz (clinical monitor mode) plus a narrow 50 Hz notch, tuned for 800 sps.
-
-// High-pass: EMA baseline tracker subtracted from the raw sample, cutoff 0.5 Hz (alpha = 1 -
-// exp(-2*pi*fc/fs)).
 #define BASELINE_ALPHA 0.003919
 
-// Biquad notch at 50 Hz, ~4 Hz wide, fs = 800: w0 = 2*pi*50/800, r = 1 - 3*pi*4/800 = 0.95288;
-// zeros at e^(+-j*w0), poles at r*e^(+-j*w0), gain normalises the passband to 1.
 #define NOTCH_B1 (-1.847759)
 #define NOTCH_B2 (1.0)
 #define NOTCH_A1 (-1.760685)
 #define NOTCH_A2 (0.907973)
 #define NOTCH_GAIN (0.967463)
 
-// Low-pass: single one-pole stage, cutoff 40 Hz (alpha = 1 - exp(-2*pi*fc/fs)).
 #define LOWPASS_ALPHA 0.2696
 
 static double s_baseline;
@@ -237,7 +213,6 @@ static bool s_baseline_init = false;
 static double s_notch_x1, s_notch_x2, s_notch_y1, s_notch_y2;
 static double s_lowpass;
 
-// Reads that returned exactly the previous 24-bit code (DRDY fired without a new conversion).
 static uint32_t s_last_raw;
 static uint32_t s_dup_count;
 
@@ -250,15 +225,13 @@ uint32_t ads1293_take_duplicate_count(void)
 
 esp_err_t ads1293_start_conversion(void)
 {
-    // Drain any stale DRDY signal left over from before conversions were stopped.
     xSemaphoreTake(s_drdy_sem, 0);
-    s_baseline_init = false; // force a clean filter-state reset on the next sample
+    s_baseline_init = false;
     return reg_write(REG_CONFIG, CONFIG_START_CON);
 }
 
 esp_err_t ads1293_stop_conversion(void)
 {
-    // Standby rather than just clearing START_CON: analog blocks off, all registers kept.
     return reg_write(REG_CONFIG, CONFIG_STANDBY);
 }
 
@@ -267,8 +240,6 @@ esp_err_t ads1293_read_lead_off(uint8_t *out_mask)
     uint8_t v = 0;
     esp_err_t err = reg_read(REG_ERROR_LOD, &v);
     if (err == ESP_OK) {
-        // Remap to the bit0 = RA, bit1 = LA convention main.c/dashboard use:
-        // RA is IN3 (ERROR_LOD bit2), LA is IN2 (bit1).
         *out_mask = (uint8_t)(((v >> 2) & 0x01) | (v & 0x02));
     }
     return err;
@@ -285,8 +256,6 @@ esp_err_t ads1293_read_sample(int32_t *out_sample, uint32_t timeout_ms)
 
     uint32_t raw = ((uint32_t)bytes[0] << 16) | ((uint32_t)bytes[1] << 8) | bytes[2];
     if (raw == s_last_raw) {
-        // Measured on the real board: ~30% of DRDY interrupts were spurious and re-read the
-        // previous conversion, so 800 sps arrived as ~1150 and the trace was stretched in time.
         s_dup_count++;
         return ESP_ERR_INVALID_STATE;
     }
@@ -301,10 +270,8 @@ esp_err_t ads1293_read_sample(int32_t *out_sample, uint32_t timeout_ms)
         s_baseline += ((double)raw - s_baseline) * BASELINE_ALPHA;
     }
 
-    // 1) high-pass (baseline removal)
     double centered = (double)raw - s_baseline;
 
-    // 2) narrow notch (mains hum only, ~48-52 Hz)
     double notched_raw = centered + NOTCH_B1 * s_notch_x1 + NOTCH_B2 * s_notch_x2 - NOTCH_A1 * s_notch_y1 -
                           NOTCH_A2 * s_notch_y2;
     double notched = notched_raw * NOTCH_GAIN;
@@ -313,7 +280,6 @@ esp_err_t ads1293_read_sample(int32_t *out_sample, uint32_t timeout_ms)
     s_notch_y2 = s_notch_y1;
     s_notch_y1 = notched_raw;
 
-    // 3) low-pass (general high-frequency/muscle noise, well above QRS content)
     s_lowpass += (notched - s_lowpass) * LOWPASS_ALPHA;
 
     *out_sample = (int32_t)s_lowpass;

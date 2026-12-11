@@ -1,24 +1,18 @@
 #pragma once
 
-// Pin mapping (Seeed XIAO ESP32-C6): SD card and ADS1293 share SCK/MOSI but have separate MISO lines.
-#define PIN_SPI_SCK        19  // D8
-#define PIN_SPI_MOSI       18  // D10
-#define PIN_ADS1293_MISO   20  // D9 - ADS1293 SDO
-#define PIN_ADS1293_CS     17  // D7 - ADS1293 CSB
-#define PIN_ADS1293_DRDY   16  // D6 - ADS1293 DRDB (data ready, active low)
-#define PIN_SD_MISO        2   // D2 - SD card MISO
-#define PIN_SD_CS          21  // D3 - SD card CS
+#define PIN_SPI_SCK        19
+#define PIN_SPI_MOSI       18
+#define PIN_ADS1293_MISO   20
+#define PIN_ADS1293_CS     17
+#define PIN_ADS1293_DRDY   16
+#define PIN_SD_MISO        2
+#define PIN_SD_CS          21
 
-// Manual "measure everything" button: reads 0 at rest, 1 while pressed
-// (needs the internal pull-down).
-#define PIN_BUTTON         1   // D1
+#define PIN_BUTTON         1
 
-// Shared I2C bus: TMP117 + MAX30102
-#define PIN_I2C_SDA        22  // D4
-#define PIN_I2C_SCL        23  // D5
+#define PIN_I2C_SDA        22
+#define PIN_I2C_SCL        23
 
-// XIAO ESP32-C6 on-board RF switch (Seeed wiki): GPIO3 powers the switch (active low), GPIO14
-// selects the antenna (low = built-in ceramic, high = external U.FL).
 #define PIN_RF_SWITCH_EN   3
 #define PIN_RF_ANT_SELECT  14
 
