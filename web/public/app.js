@@ -1,7 +1,7 @@
 const DISPLAY_SECONDS = 5;
 const SCALE_SECONDS = 20;
-const SKIN_COLD_C = 28;
-const SKIN_HOT_C = 36;
+const SKIN_COLD_C = 33;
+const SKIN_HOT_C = 36.8;
 const ALARMS = {
   hr: (v) => v < 50 || v > 120,
   spo2: (v) => v < 92,
