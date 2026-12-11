@@ -15,7 +15,8 @@ HR_MIN, HR_MAX = 30, 220             # plausible beat-to-beat heart rate, bpm
 RR_MIN_MS, RR_MAX_MS = 60000 / HR_MAX, 60000 / HR_MIN
 MIN_BEAT_CORR = 0.75                 # real QRS complexes look alike; noise "beats" don't
 QRS_BEFORE_S, QRS_AFTER_S = 0.08, 0.12
-MAX_TACHOGRAM_POINTS = 600
+MAX_TACHOGRAM_POINTS = 2000
+PAUSE_MS, MAX_PAUSE_MS = 2000, 6000
 
 
 def _verdict(status, title, reasons):
@@ -408,7 +409,8 @@ def analyze(samples, fs):
     nn = np.array([v for r in nn_runs for v in r]) if nn_runs else rr
     hr = 60000.0 / rr
     mean_hr = 60000.0 / float(np.mean(nn))
-    pauses = int(np.sum(rr > 2000))
+    gaps = np.diff(peaks) * 1000.0 / fs
+    pauses = int(np.sum((gaps > PAUSE_MS) & (gaps <= MAX_PAUSE_MS) & usable_mask[peaks[:-1]] & usable_mask[peaks[1:]]))
     usable_peaks = peaks[usable_mask[peaks]]
     p_frac = _p_wave_fraction(work, np.array([p for p in usable_peaks if p not in prem_idx]),
                                           float(np.median(nn)), fs)
