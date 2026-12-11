@@ -728,14 +728,12 @@ function featureValue(f) {
   return `${v}${f.unit ? ` ${f.unit}` : ''}${f.note ? ` (${f.note})` : ''}`;
 }
 
-// Arrhythmia detection: the conclusion in medical terms and in plain words, the features against
-// their norms, the RR chart, and the criteria for a doctor.
+// Arrhythmia detection: the conclusion, the features against their norms and the RR chart.
 function analysisSection(an) {
   const sec = node('div', 'an-section');
   sec.append(node('h3', null, an.title));
   const res = node('div', `an-result ${an.level || ''}`);
   res.append(node('div', 'an-label', 'Висновок'), node('div', 'an-conclusion', an.conclusion));
-  if (an.explanation) res.append(node('div', 'an-label', 'Простими словами'), node('div', 'an-plain', an.explanation));
   sec.append(res);
 
   const table = node('table', 'an-table');
@@ -758,11 +756,6 @@ function analysisSection(an) {
     c.dataset.chart = an.id;
     sec.append(c);
   }
-  if (an.method) {
-    const d = node('details', 'an-method');
-    d.append(node('summary', null, 'Як це визначається (критерії для лікаря)'), node('div', null, an.method));
-    sec.append(d);
-  }
   return sec;
 }
 
@@ -783,10 +776,6 @@ function renderAnalysis(a) {
     if (Array.isArray(a.analyses)) a.analyses.forEach((an) => sections.append(analysisSection(an)));
     else sections.append(node('p', 'muted', 'Цей результат отримано старою версією аналізу — натисніть «Проаналізувати ще раз».'));
   }
-  const when = a.analyzed_at ? new Date(a.analyzed_at).toLocaleString('uk-UA') : '';
-  $('analysis-footer').textContent =
-    `Обчислено в Azure Function (${a.library || 'NeuroKit2'})${when ? ` · ${when}` : ''} · запис ${fmtMMSS(a.duration_s || 0)}. ` +
-    'Одне відведення (I), навчальний пристрій — результати орієнтовні й не є діагнозом.';
   drawAnalysisCharts();
 }
 

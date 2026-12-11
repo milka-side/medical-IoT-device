@@ -103,9 +103,6 @@ canvas.quality-strip { height: 16px; margin-bottom: 12px; }
 .chart-title { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
 .an-section { margin: 14px 0; padding-top: 10px; border-top: 1px solid var(--border); }
 .an-section h3 { margin: 0 0 2px; font-size: 16px; }
-.an-method { margin-top: 10px; font-size: 12px; color: var(--muted); }
-.an-method summary { cursor: pointer; }
-.an-method div { margin-top: 4px; line-height: 1.5; }
 .an-result { margin: 8px 0 12px; padding: 10px 14px; border-radius: 8px; background: var(--bg); border-left: 4px solid var(--spo2); }
 .an-result.norm { border-left-color: var(--hr); }
 .an-result.attention { border-left-color: var(--temp); }
@@ -113,7 +110,6 @@ canvas.quality-strip { height: 16px; margin-bottom: 12px; }
 .an-label { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin-top: 6px; }
 .an-label:first-child { margin-top: 0; }
 .an-result .an-conclusion { font-size: 15px; font-weight: 600; }
-.an-plain { font-size: 14px; }
 .an-hint { font-size: 11px; color: var(--muted); margin-top: 1px; }
 .an-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .an-table th { text-align: left; color: var(--muted); font-weight: 500; padding: 4px 8px; border-bottom: 1px solid var(--border); }
