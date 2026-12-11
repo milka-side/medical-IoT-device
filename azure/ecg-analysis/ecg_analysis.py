@@ -1,4 +1,5 @@
-"""Preliminary ECG diagnosis: a quality check, then arrhythmia detection (rhythm type, premature beats, pauses).
+"""ECG analysis: a quality check, then three analyses - rhythm (arrhythmias), heart rate variability and
+the amplitude-time analysis of the averaged complex (PR, QRS, QT/QTc).
 NeuroKit2 for signal processing; teaching project, not a diagnosis."""
 
 import math
@@ -94,7 +95,7 @@ def _rr_runs(peaks, fs, usable_mask):
     return runs
 
 
-def _feature(name, value, unit, norm=None, lo=None, hi=None, note=None, nd=0):
+def _feature(name, value, unit, norm=None, lo=None, hi=None, note=None, nd=0, hint=None):
     """One diagnostic feature: value, reference range and the assessment against it."""
     v = _round(value, nd)
     if v is None:
@@ -107,7 +108,7 @@ def _feature(name, value, unit, norm=None, lo=None, hi=None, note=None, nd=0):
         status = "info"
     else:
         status = "norm"
-    return {"name": name, "value": v, "unit": unit, "norm": norm, "status": status, "note": note}
+    return {"name": name, "value": v, "unit": unit, "norm": norm, "status": status, "note": note, "hint": hint}
 
 
 def _qrs_template(sig, peaks, fs):
@@ -170,20 +171,13 @@ def _rhythm_analysis(rr_all, nn, p_frac, premature, pauses, mean_hr, hr_min, hr_
     n_v = len(premature) - n_sv
 
     features = [
-        _feature("ЧСС середня", mean_hr, "уд/хв", "60–100", 60, 100, note=f"мін. {hr_min:.0f}, макс. {hr_max:.0f}"),
-        _feature("Зубець P перед QRS", None if p_frac is None else p_frac * 100, "% комплексів", "≥ 80 %", 80, None),
-        _feature("Коливання інтервалів RR (95-й − 5-й перцентиль NN)", spread, "мс", "≤ 160 мс", None, 160),
-        _feature("Передчасні скорочення (екстрасистоли)", len(premature), "", "0, поодинокі допустимі", None, 0,
-                 note=f"надшлуночкові {n_sv}, шлуночкові {n_v}" if premature else None),
+        _feature("ЧСС середня", mean_hr, "уд/хв", "60–100", 60, 100, note=f"мін. {hr_min:.0f} · макс. {hr_max:.0f}"),
+        _feature("Зубець P перед QRS", None if p_frac is None else p_frac * 100, "%", "≥ 80 %", 80, None),
+        _feature("Коливання RR (NN)", spread, "мс", "≤ 160 мс", None, 160, hint="95-й − 5-й перцентиль"),
+        _feature("Екстрасистоли", len(premature), "", "0, поодинокі допустимі", None, 0,
+                 note=f"надшлуночкові {n_sv} · шлуночкові {n_v}" if premature else None),
         _feature("Паузи RR > 2 с", pauses, "", "0", None, 0),
     ]
-    hints = ["скільки разів на хвилину б'ється серце",
-             "чи задає ритм природний водій ритму серця (синусовий вузол)",
-             "наскільки рівномірно б'ється серце; невеликі коливання з диханням — норма",
-             "позачергові удари серця",
-             "довгі перерви між ударами"]
-    for f, h in zip(features, hints):
-        f["hint"] = h
 
     atrial = p_frac is not None and p_frac >= 0.8      # a P wave before (almost) every QRS
     af_like = not atrial and cv > 0.1 and nrmssd > 0.1
@@ -212,14 +206,132 @@ def _rhythm_analysis(rr_all, nn, p_frac, premature, pauses, mean_hr, hr_min, hr_
         found.append(f"паузи RR > 2 с: {pauses}")
         level = "alert"
 
+    features.insert(0, {"name": "Тип ритму", "value": None, "unit": "", "norm": "синусовий ритм",
+                        "status": "norm" if atrial and 60 <= mean_hr <= 100 else "abn", "note": found[0].split(" (")[0]})
     found[0] += f", ЧСС {mean_hr:.0f} уд/хв"
     conclusion = "; ".join(found)
     return {
-        "id": "rhythm", "title": "Детекція аритмій",
+        "id": "rhythm", "title": "Аналіз ритму (детекція аритмій)",
         "features": features,
         "conclusion": conclusion[0].upper() + conclusion[1:],
-        "level": level,
+        "level": level, "sinus": atrial,
     }
+
+
+# ---------- Heart rate variability ----------
+
+def _hrv_analysis(nn, nn_runs, sinus):
+    succ = np.concatenate([np.diff(r) for r in nn_runs if len(r) > 1]) if nn_runs else np.array([])
+    sdnn = float(np.std(nn, ddof=1))
+    rmssd = float(np.sqrt(np.mean(succ ** 2))) if len(succ) else None
+    pnn50 = float(np.mean(np.abs(succ) > 50) * 100) if len(succ) else None
+    features = [
+        _feature("Середній RR (NN)", float(np.mean(nn)), "мс", "600–1000 мс", 600, 1000),
+        _feature("SDNN", sdnn, "мс", "32–93 мс", 32, 93, hint="загальна варіабельність"),
+        _feature("RMSSD", rmssd, "мс", "19–75 мс", 19, 75, hint="зміна від удару до удару"),
+        _feature("pNN50", pnn50, "%", hint="сусідні NN різняться > 50 мс", nd=1),
+    ]
+    if not sinus:
+        conclusion, level = "ВСР не інтерпретується: ритм несинусовий", "attention"
+    elif sdnn < 32 or (rmssd is not None and rmssd < 19):
+        conclusion, level = "Знижена варіабельність серцевого ритму", "attention"
+    elif sdnn > 93 or (rmssd is not None and rmssd > 75):
+        conclusion, level = "Підвищена варіабельність серцевого ритму (дихальна синусова аритмія або артефакти)", "attention"
+    else:
+        conclusion, level = "Варіабельність серцевого ритму в межах норми", "norm"
+    return {"id": "hrv", "title": "Аналіз варіабельності серцевого ритму (ВСР)",
+            "features": features, "conclusion": conclusion, "level": level}
+
+
+# ---------- Amplitude-time analysis of the averaged complex ----------
+
+def _qrs_bounds(beat, r, fs):
+    """QRS onset/offset on the averaged beat: where the slope falls below 15 % of its maximum around R."""
+    d = np.abs(np.gradient(beat))
+    w = int(0.12 * fs)
+    lo, hi = max(1, r - w), min(len(beat) - 2, r + w)
+    thr = 0.15 * d[lo:hi].max()
+    on = r
+    while on > lo and (d[on] > thr or d[on - 1] > thr):
+        on -= 1
+    off = r
+    while off < hi and (d[off] > thr or d[off + 1] > thr):
+        off += 1
+    return on, off
+
+
+def _p_onset(beat, q_on, r, rr_med_ms, fs):
+    """P onset on the averaged beat: the largest bump before the QRS, measured from the level just before
+    it, starts where it rises above 20 % of its height. None unless the bump is clear and complete."""
+    a, _ = _pre_window(rr_med_ms, fs)
+    lo, hi = max(0, r - a), q_on - int(0.02 * fs)
+    if hi - lo < int(0.06 * fs):
+        return None
+    seg = beat[lo:hi]
+    d = seg - float(np.median(seg[:max(3, int(0.03 * fs))]))
+    k = int(np.argmax(np.abs(d)))
+    if abs(d[k]) < 0.05 * abs(beat[r] - seg[0]):
+        return None
+    on, off = k, k
+    while on > 0 and abs(d[on]) > 0.2 * abs(d[k]):
+        on -= 1
+    while off < len(d) - 1 and abs(d[off]) > 0.2 * abs(d[k]):
+        off += 1
+    return None if on == 0 or off == len(d) - 1 else lo + on
+
+
+def _t_end(beat, q_off, r, base, fs):
+    """End of the T wave (either polarity) by the tangent method: the steepest slope after the T peak,
+    extended to the baseline."""
+    lo, hi = q_off + int(0.04 * fs), min(len(beat) - 2, r + int(0.45 * fs))
+    if hi - lo < int(0.08 * fs):
+        return None
+    k = lo + int(np.argmax(np.abs(beat[lo:hi] - base)))
+    amp = beat[k] - base
+    if abs(amp) < 0.05 * abs(beat[r] - base):
+        return None
+    slope = np.gradient(beat)
+    if hi - k < 3:
+        return None
+    j = k + int(np.argmax(-np.sign(amp) * slope[k:hi]))  # steepest return towards the baseline
+    if slope[j] == 0:
+        return None
+    end = j + (base - beat[j]) / slope[j]
+    return int(round(end)) if k < end < len(beat) else None
+
+
+def _complex_analysis(cleaned, peaks_nn, rr_med_ms, fs):
+    rr = int(rr_med_ms * fs / 1000.0)
+    before, after = int(0.4 * rr), rr - int(0.4 * rr)
+    beats = [cleaned[p - before:p + after] for p in peaks_nn if p - before >= 0 and p + after <= len(cleaned)]
+    if len(beats) < 10:
+        return None, None
+    beat = np.median(np.vstack(beats), axis=0)
+    q_on, q_off = _qrs_bounds(beat, before, fs)
+    base = float(np.median(beat[max(0, q_on - int(0.06 * fs)):q_on])) if q_on > 5 else float(np.median(beat))
+    p_on = _p_onset(beat, q_on, before, rr_med_ms, fs)
+    t_off = _t_end(beat, q_off, before, base, fs)
+    ms = lambda a, b: None if a is None or b is None else (b - a) * 1000.0 / fs
+    qt = ms(q_on, t_off)
+    qtc = qt / math.sqrt(rr_med_ms / 1000.0) if qt else None
+    features = [
+        _feature("PR", ms(p_on, q_on), "мс", "120–200 мс", 120, 200, hint="передсердно-шлуночкове проведення"),
+        _feature("QRS", ms(q_on, q_off), "мс", "≤ 120 мс", None, 120, hint="проведення по шлуночках"),
+        _feature("QT", qt, "мс", hint="електрична систола шлуночків"),
+        _feature("QTc", qtc, "мс", "340–460 мс", 340, 460, hint="QT з поправкою на ЧСС (Базетт)"),
+    ]
+    devs = [f"{f['name']} {'подовжений' if f['status'] == 'high' else 'вкорочений'}"
+            for f in features if f["status"] in ("low", "high")]
+    missing = [f["name"] for f in features if f["status"] == "na"]
+    conclusion = "Тривалості інтервалів у межах норми" if not devs else "Відхилення: " + ", ".join(devs)
+    if missing:
+        conclusion += f"; не вдалося виміряти: {', '.join(missing)}"
+    analysis = {"id": "complex", "title": "Амплітудно-часовий аналіз усередненого кардіокомплексу",
+                "features": features, "conclusion": conclusion + f" (медіана {len(beats)} комплексів, орієнтовно)",
+                "level": "attention" if devs else "norm"}
+    markers = {"p_on": p_on, "qrs_on": q_on, "qrs_off": q_off, "t_off": t_off}
+    avg = {"fs": fs, "samples": [round(float(v), 2) for v in beat], "markers": markers}
+    return analysis, avg
 
 
 def analyze(samples, fs):
@@ -301,6 +413,9 @@ def analyze(samples, fs):
     p_frac = _p_wave_fraction(work, np.array([p for p in usable_peaks if p not in prem_idx]),
                                           float(np.median(nn)), fs)
     rhythm = _rhythm_analysis(rr, nn, p_frac, premature, pauses, mean_hr, float(np.min(hr)), float(np.max(hr)))
+    hrv = _hrv_analysis(nn, nn_runs, rhythm.pop("sinus"))
+    complex_, avg = _complex_analysis(np.asarray(cleaned, dtype=float), [p for p in usable_peaks if p not in prem_idx],
+                                      float(np.median(nn)), fs)
 
     status = "ok" if fraction >= GOOD_FRACTION else "partial"
     reasons = [f"придатно {usable_s} с із {len(windows) * WINDOW_S} с запису ({fraction * 100:.0f} %)"]
@@ -316,7 +431,8 @@ def analyze(samples, fs):
     result.update({
         "beats": int(len(rr) + len(runs)),
         "heart_rate": {"mean": _round(mean_hr), "min": _round(float(np.min(hr))), "max": _round(float(np.max(hr)))},
-        "analyses": [rhythm],
+        "analyses": [a for a in (rhythm, hrv, complex_) if a],
+        "average_beat": avg,
         "tachogram": tachogram,
         "premature_beats_s": [round(b["index"] / fs, 2) for b in premature][:200],
     })
