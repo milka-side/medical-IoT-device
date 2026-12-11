@@ -151,18 +151,17 @@ def _p_wave_fraction(sig, peaks, rr_med_ms, fs):
     a, b = _pre_window(rr_med_ms, fs)
     segs = [sig[p - a:p - b] for p in peaks if p - a >= 0]
     if len(segs) < 10:
-        return None, None
+        return None
     segs = np.vstack(segs)
     segs = segs - np.linspace(segs[:, :1], segs[:, -1:], segs.shape[1], axis=1)[..., 0]  # remove drift
     template = np.median(segs, axis=0)
     r_amp = float(np.median(np.abs(sig[peaks]))) or 1.0
     if np.ptp(template) < 0.05 * r_amp:
-        return 0.0, None
-    positive = bool(template.max() > -template.min())    # detrended: both ends sit at 0
-    return float(np.mean([_corr(s_, template) > 0.3 for s_ in segs])), positive
+        return 0.0
+    return float(np.mean([_corr(s_, template) > 0.3 for s_ in segs]))
 
 
-def _rhythm_analysis(rr_all, nn, p_frac, premature, pauses, mean_hr, hr_min, hr_max, inverted, p_positive):
+def _rhythm_analysis(rr_all, nn, p_frac, premature, pauses, mean_hr, hr_min, hr_max):
     cv = float(np.std(rr_all, ddof=1) / np.mean(rr_all))
     succ = np.diff(rr_all)
     nrmssd = float(np.sqrt(np.mean(succ ** 2)) / np.mean(rr_all)) if len(succ) else 0.0
@@ -171,46 +170,73 @@ def _rhythm_analysis(rr_all, nn, p_frac, premature, pauses, mean_hr, hr_min, hr_
     n_v = len(premature) - n_sv
 
     features = [
-        _feature("ЧСС середня", mean_hr, "уд/хв", "60–100", 60, 100),
-        _feature("ЧСС мінімальна / максимальна", None, "уд/хв", None, note=f"{hr_min:.0f} / {hr_max:.0f}"),
+        _feature("ЧСС середня", mean_hr, "уд/хв", "60–100", 60, 100, note=f"мін. {hr_min:.0f}, макс. {hr_max:.0f}"),
         _feature("Зубець P перед QRS", None if p_frac is None else p_frac * 100, "% комплексів", "≥ 80 %", 80, None),
-        {"name": "Полярність P у відведенні I", "value": None, "unit": "", "norm": "позитивний",
-         "status": "na" if p_positive is None else "norm" if p_positive else "abn",
-         "note": "не виявлено" if p_positive is None else "позитивний" if p_positive else "від'ємний"},
-        _feature("Варіація інтервалів RR (CV)", cv * 100, "%", "< 10 % у спокої", None, 10, nd=1),
-        _feature("Розмах NN (95-й − 5-й перцентиль)", spread, "мс", "≤ 160 мс", None, 160),
-        _feature("Передчасні скорочення", len(premature), "", "0 (поодинокі допустимі)", None, 0,
-                 note=f"надшлуночкові {n_sv}, шлуночкові {n_v} (за формою QRS)" if premature else None),
+        _feature("Коливання інтервалів RR (95-й − 5-й перцентиль NN)", spread, "мс", "≤ 160 мс", None, 160),
+        _feature("Передчасні скорочення (екстрасистоли)", len(premature), "", "0, поодинокі допустимі", None, 0,
+                 note=f"надшлуночкові {n_sv}, шлуночкові {n_v}" if premature else None),
         _feature("Паузи RR > 2 с", pauses, "", "0", None, 0),
     ]
-    findings = []
+    hints = ["скільки разів на хвилину б'ється серце",
+             "чи задає ритм природний водій ритму серця (синусовий вузол)",
+             "наскільки рівномірно б'ється серце; невеликі коливання з диханням — норма",
+             "позачергові удари серця",
+             "довгі перерви між ударами"]
+    for f, h in zip(features, hints):
+        f["hint"] = h
+
     atrial = p_frac is not None and p_frac >= 0.8      # a P wave before (almost) every QRS
-    sinus = atrial and p_positive is not False         # sinus P is positive in lead I
     af_like = not atrial and cv > 0.1 and nrmssd > 0.1
-    if sinus:
-        name = "Синусова брадикардія" if mean_hr < 60 else "Синусова тахікардія" if mean_hr > 100 else "Синусовий ритм"
-        conclusion = f"{name}, ЧСС {mean_hr:.0f} уд/хв"
+    found, plain, level = [], [], "norm"
+    if atrial:
+        if mean_hr < 60:
+            found.append("синусова брадикардія")
+            plain.append("Серце б'ється повільніше за 60 уд/хв. У спокої, уві сні чи в тренованих людей це буває нормою.")
+            level = "attention"
+        elif mean_hr > 100:
+            found.append("синусова тахікардія")
+            plain.append("Серце б'ється частіше за 100 уд/хв — так буває при навантаженні, хвилюванні чи температурі.")
+            level = "attention"
+        else:
+            found.append("синусовий ритм")
+            plain.append("Ритм задає природний водій ритму серця, частота нормальна.")
         if spread is not None and spread > 160:
-            findings.append("синусова аритмія (коливання NN > 160 мс; дихальна — варіант норми)")
-    elif atrial:
-        conclusion = (f"Синусовий ритм не підтверджено: зубець P є перед кожним QRS, але у відведенні I від'ємний "
-                      f"(перевірте накладання електродів; можливий ектопічний передсердний ритм), ЧСС {mean_hr:.0f} уд/хв")
+            found.append("синусова аритмія")
+            plain.append("Частота помітно змінюється з диханням — це звичайне явище, особливо в молодих людей.")
     elif af_like:
-        conclusion = "Ритм несинусовий: нерегулярні RR без чітких зубців P — підозра на фібриляцію передсердь"
+        found.append("підозра на фібриляцію передсердь (нерегулярні RR без зубців P)")
+        plain.append("Серце б'ється хаотично, без ознак роботи природного водія ритму. Це може бути фібриляція "
+                     "передсердь — покажіть запис лікарю.")
+        level = "alert"
     else:
-        conclusion = (f"Синусовий ритм не підтверджено: зубець P виявлено перед "
-                      f"{0 if p_frac is None else p_frac * 100:.0f} % комплексів (у відведенні I P буває малим)")
+        found.append("ритм не визначено: зубці P чітко не виявлено")
+        plain.append("За цим записом не вдалося впевнено визначити, звідки йде ритм. Спробуйте записати ще раз у спокої.")
+        level = "attention"
     if premature and not af_like:
-        findings.append(f"передчасні скорочення: {len(premature)} (надшлуночкові {n_sv}, шлуночкові {n_v}) — підозра на екстрасистолію")
+        found.append(f"екстрасистолія — передчасних скорочень: {len(premature)} (надшлуночкові {n_sv}, шлуночкові {n_v})")
+        plain.append(f"Помічено позачергових ударів: {len(premature)}. Поодинокі бувають і в здорових людей; "
+                     "якщо їх багато — варто показати запис лікарю.")
+        level = "alert" if level == "alert" else "attention"
     if pauses:
-        findings.append(f"паузи понад 2 с: {pauses}")
-    if inverted:
-        findings.append("QRS у відведенні I переважно від'ємний — вертикальна або відхилена вправо електрична вісь")
+        found.append(f"паузи RR > 2 с: {pauses}")
+        plain.append(f"Були паузи між ударами довші за 2 секунди ({pauses}) — покажіть запис лікарю.")
+        level = "alert"
+    if level == "norm":
+        plain.append("Небезпечних порушень ритму не виявлено.")
+
+    found[0] += f", ЧСС {mean_hr:.0f} уд/хв"
+    conclusion = "; ".join(found)
     return {
         "id": "rhythm", "title": "Детекція аритмій",
-        "method": "R-зубці (NeuroKit2), зубці P за шаблоном, класифікація ритму за ЧСС, наявністю і полярністю P, "
-                  "регулярністю RR і передчасними скороченнями",
-        "features": features, "conclusion": conclusion + ("; " + "; ".join(findings) if findings else ""),
+        "method": "R-зубці — NeuroKit2; зубці P — за усередненим шаблоном ділянки перед QRS. Критерії: синусовий ритм — "
+                  "P перед ≥ 80 % QRS; брадикардія < 60, тахікардія > 100 уд/хв; синусова аритмія — коливання NN "
+                  "> 160 мс; фібриляція передсердь — немає P, CV RR > 10 % і нормований RMSSD > 10 %; екстрасистола — "
+                  "RR < 80 % локальної медіани з компенсаторною паузою, шлуночкова — форма QRS відрізняється "
+                  "(кореляція з шаблоном < 0,8); пауза — RR > 2 с.",
+        "features": features,
+        "conclusion": conclusion[0].upper() + conclusion[1:],
+        "explanation": " ".join(plain),
+        "level": level,
     }
 
 
@@ -229,12 +255,11 @@ def analyze(samples, fs):
         return result
 
     cleaned = nk.ecg_clean(sig, sampling_rate=fs, method="neurokit")
-    # Lead I can be mostly negative (vertical heart axis): detect, and flip
-    # only for beat detection - the QRS direction itself is reported.
+    # Lead I can be mostly negative (vertical heart axis): flip it for beat detection.
     try:
-        flipped, inverted = nk.ecg_invert(cleaned, sampling_rate=fs)
+        flipped, _ = nk.ecg_invert(cleaned, sampling_rate=fs)
     except Exception:
-        flipped, inverted = cleaned, False
+        flipped = cleaned
     work = np.asarray(flipped, dtype=float)
 
     windows = _window_quality(work, fs)
@@ -291,10 +316,9 @@ def analyze(samples, fs):
     mean_hr = 60000.0 / float(np.mean(nn))
     pauses = int(np.sum(rr > 2000))
     usable_peaks = peaks[usable_mask[peaks]]
-    p_frac, p_positive = _p_wave_fraction(work, np.array([p for p in usable_peaks if p not in prem_idx]),
+    p_frac = _p_wave_fraction(work, np.array([p for p in usable_peaks if p not in prem_idx]),
                                           float(np.median(nn)), fs)
-    rhythm = _rhythm_analysis(rr, nn, p_frac, premature, pauses, mean_hr, float(np.min(hr)), float(np.max(hr)),
-                              inverted, p_positive)
+    rhythm = _rhythm_analysis(rr, nn, p_frac, premature, pauses, mean_hr, float(np.min(hr)), float(np.max(hr)))
 
     status = "ok" if fraction >= GOOD_FRACTION else "partial"
     reasons = [f"придатно {usable_s} с із {len(windows) * WINDOW_S} с запису ({fraction * 100:.0f} %)"]
