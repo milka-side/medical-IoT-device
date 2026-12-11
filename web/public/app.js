@@ -1,17 +1,13 @@
-const DISPLAY_SECONDS = 5; // how much of the trace is drawn on screen
-const SCALE_SECONDS = 20; // how much history the Y-axis autoscale looks at
-// (stable beat-to-beat, yet adapts within a few beats when electrode contact changes)
-// Skin temperature on the hand: normally 28-36 °C; below = blue (cold / no contact), above = red.
+const DISPLAY_SECONDS = 5;
+const SCALE_SECONDS = 20;
 const SKIN_COLD_C = 28;
 const SKIN_HOT_C = 36;
 const ALARMS = {
   hr: (v) => v < 50 || v > 120,
   spo2: (v) => v < 92,
-  temp: (v) => v > SKIN_HOT_C, // measured skin temperature on the hand
+  temp: (v) => v > SKIN_HOT_C,
 };
 
-// Through Azure the device sends one message a second only while ECG is recording; otherwise one
-// status a minute (F1 quota) plus an immediate one on every change.
 const STALE_MS = 90 * 1000;
 const STALE_ECG_MS = 5000;
 let lastEcgActive = false;
@@ -30,19 +26,16 @@ const banner = $('banner');
 const measureButtons = [...document.querySelectorAll('.measure-btn')];
 
 let fs = 250;
-let ecg = [];       // last DISPLAY_SECONDS, drawn as the line
-let ecgScale = [];  // last SCALE_SECONDS, used only to compute lo/hi
-let scaleLo = -1, scaleHi = 1; // cached, recomputed on new data (not every frame)
+let ecg = [];
+let ecgScale = [];
+let scaleLo = -1, scaleHi = 1;
 let lastDataAt = 0;
 let wsOpen = false;
 let deviceId = null;
-const lastMeasuredAt = { hr: 0, spo2: 0, temp: 0, ecg: 0 }; // epoch ms, 0 = never measured
-let lastAdcSps = 0; // ADS1293 samples/s actually delivered, ~800 when nothing is dropped
-// Seconds left in the pulse/SpO2 and temperature windows (undefined = not measuring).
+const lastMeasuredAt = { hr: 0, spo2: 0, temp: 0, ecg: 0 };
+let lastAdcSps = 0;
 let measuring = {};
 
-// Robust autoscale: ignore only the most extreme ~0.2% of samples (a 1-2 sample motion spike), then
-// pad the range.
 const SCALE_TRIM = 0.002;
 const SCALE_PAD = 0.1;
 
@@ -59,7 +52,6 @@ function fmtMMSS(seconds) {
   return `${m}:${String(s % 60).padStart(2, '0')}`;
 }
 
-// Values stay once measured (with "measured at" under them) instead of going blank after the window.
 const noResult = { hr: false, spo2: false, temp: false };
 const NO_RESULT_TEXT = {
   hr: 'не вдалося виміряти: датчик не прилягає до руки або сигнал нечіткий',
@@ -69,7 +61,7 @@ const NO_RESULT_TEXT = {
 
 function showVitals(d) {
   for (const [key, digits] of [['hr', 0], ['spo2', 0], ['temp', 1]]) {
-    if (d[key] === undefined) continue; // no fresh reading this message - keep showing the last one
+    if (d[key] === undefined) continue;
     noResult[key] = false;
     $(key).textContent = d[key].toFixed(digits);
     lastMeasuredAt[key] = d.received_at || Date.now();
@@ -110,8 +102,6 @@ function refreshAges() {
     const time = new Date(lastMeasuredAt[key]).toLocaleTimeString('uk-UA', {
       hour: '2-digit', minute: '2-digit', second: '2-digit',
     });
-    // Well under ~800 means the device is missing ADC samples, which
-    // distorts the trace's time axis - worth seeing at a glance.
     const rate = key === 'ecg' && lastAdcSps ? ` · АЦП ${lastAdcSps} Гц` : '';
     const t = key === 'temp' ? parseFloat($('temp').textContent) : NaN;
     const body = Number.isNaN(t) ? ''
@@ -121,8 +111,6 @@ function refreshAges() {
   }
 }
 
-// ERROR_LOD from the ADS1293: bit0 = RA, bit1 = LA electrode without skin
-// contact. Only present while ECG is recording.
 function showLeadOff(d) {
   const el = $('ecg-lod');
   if (d.lod === undefined) {
@@ -136,11 +124,7 @@ function showLeadOff(d) {
   el.textContent = `Немає контакту електрода: ${off.join(', ')} — перевір, чи щільно прилягає до шкіри`;
 }
 
-// Boot-lockout banner + per-button labels/disabled state, driven entirely
-// by the status/*_remaining_s fields the firmware always sends.
 function updateControls(d) {
-  // Warm-up after power-on: normal buttons wait, "Виміряти все одно" (all_force) starts a
-  // measurement anyway.
   const lockout = (d.lockout_remaining_s ?? 0) > 0;
   const anyActive = ['ecg', 'vitals', 'temp'].some((k) => d[REMAINING_KEY[k]] !== undefined);
   if (lockout) {
@@ -149,7 +133,7 @@ function updateControls(d) {
     $('banner-text').textContent = anyActive
       ? `Вимірювання йде, хоча датчики ще прогріваються (прогрів закінчиться через ${fmtMMSS(d.lockout_remaining_s)})`
       : `Датчики прогріваються після ввімкнення — точні вимірювання будуть доступні через ${fmtMMSS(d.lockout_remaining_s)}`;
-    $('btn-force').hidden = false; // usable for the whole warm-up, even mid-measurement
+    $('btn-force').hidden = false;
   } else {
     banner.hidden = true;
   }
@@ -157,10 +141,8 @@ function updateControls(d) {
   measuring = {
     vitals: d.vitals_remaining_s, temp: d.temp_remaining_s, ecg: d.ecg_remaining_s,
   };
-  if (measuring.vitals !== undefined) noResult.hr = noResult.spo2 = false; // a new window started
+  if (measuring.vitals !== undefined) noResult.hr = noResult.spo2 = false;
   if (measuring.temp !== undefined) noResult.temp = false;
-  // A window that just closed without a value: the device sends pulse/SpO2
-  // (or temperature) only if it got a valid reading. Replace the "…".
   if (was.vitals !== undefined && measuring.vitals === undefined && d.hr === undefined) {
     for (const k of ['hr', 'spo2']) { noResult[k] = true; $(k).textContent = '--'; }
   }
@@ -168,14 +150,11 @@ function updateControls(d) {
     noResult.temp = true;
     $('temp').textContent = '--';
   }
-  // While a window runs its result doesn't exist yet - show that instead of
-  // the previous measurement's number.
   if (measuring.vitals !== undefined) {
     for (const k of ['hr', 'spo2']) { $(k).textContent = '…'; $('tile-' + k).classList.remove('alarm'); }
   }
   if (measuring.temp !== undefined) { $('temp').textContent = '…'; $('tile-temp').classList.remove('alarm', 'cold'); }
 
-  // A running window shows its own countdown, also during the warm-up (a forced measurement).
   for (const btn of measureButtons) {
     const type = btn.dataset.type;
     if (type === 'all') {
@@ -223,7 +202,6 @@ function drawEcg() {
   const h = (canvas.height = canvas.clientHeight * dpr);
   const ctx = canvas.getContext('2d');
 
-  // A finished measurement keeps showing its last trace (frozen), like the vital tiles.
   if (ecg.length < 2) {
     ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--muted');
     ctx.font = `${14 * dpr}px system-ui, -apple-system, sans-serif`;
@@ -273,11 +251,9 @@ function updateConnBadge() {
   conn.className = 'conn on';
 }
 
-// "Завантажити дані з SD": enabled only while the device reports saved
-// files on its card and isn't measuring (it can't read the card then).
 const sdBtn = $('btn-sd');
 let sdFiles = 0;
-let sdUploadUntil = 0; // button held disabled after a press until the device reports back
+let sdUploadUntil = 0;
 
 function updateSdButton(d) {
   if (d.sd_files !== undefined) {
@@ -317,8 +293,6 @@ sdBtn.addEventListener('click', async () => {
   }
 });
 
-// Countdowns (warm-up, measurement windows) run on locally between messages: outside ECG the device
-// reports only once a minute, and immediately when a window opens or closes.
 const COUNTDOWN_KEYS = ['lockout_remaining_s', 'ecg_remaining_s', 'vitals_remaining_s', 'temp_remaining_s'];
 let lastControls = null;
 
@@ -357,9 +331,7 @@ function connect() {
     if (m.type === 'snapshot') {
       Object.values(m.devices).forEach(handleDeviceMessage);
     }
-    if (m.type === 'history') loadHistory(); // a record was saved/deleted, possibly from another tab
-    // The server finishes (and saves) a session before announcing it ended,
-    // so this is the moment the pending "will be saved" notice comes true.
+    if (m.type === 'history') loadHistory();
     if (m.type === 'session' && !m.active && pendingSave && m.device_id === deviceId) {
       pendingSave = false;
       setSaveStatus('Вимірювання збережено.');
@@ -412,8 +384,6 @@ for (const btn of [...measureButtons, $('btn-force')]) {
   });
 }
 
-// --- saved records -----------------------------------------------------------
-
 const KIND_LABELS = { ecg: 'ЕКГ', vitals: 'пульс/SpO₂', temp: 'температура' };
 const TRIGGER_LABELS = { manual: 'вручну', auto: 'авто', sd: 'з SD-картки' };
 const RETENTION_LABELS = { 1: '1 день', 7: '1 тиждень', 14: '2 тижні', 30: '1 місяць', 90: '3 місяці', 180: '6 місяців', 365: '1 рік' };
@@ -439,10 +409,8 @@ function fmtDateTime(ms) {
 }
 
 let saveStatusTimer = null;
-let pendingSave = false; // "save" pressed mid-measurement, waiting for it to finish
+let pendingSave = false;
 
-// Success messages clear themselves after a few seconds; errors and the
-// "will be saved when it finishes" notice stay until replaced.
 function setSaveStatus(text, isError = false, sticky = false) {
   const el = $('save-status');
   el.textContent = text;
@@ -577,8 +545,6 @@ async function deleteRecord(r) {
   if (viewerRec && viewerRec.id === r.id) closeViewer();
 }
 
-// --- record viewer: the saved ECG, 10 s at a time ----------------------------
-
 async function openViewer(id) {
   try {
     const r = await fetch(`/api/history/${encodeURIComponent(id)}`);
@@ -589,8 +555,6 @@ async function openViewer(id) {
     return;
   }
   const { samples, fs: recFs } = viewerRec.ecg;
-  // One fixed scale for the whole recording, so scrolling doesn't make the
-  // trace jump in size from one 10 s window to the next.
   const [lo, hi] = percentileRange(samples, SCALE_TRIM);
   const pad = (hi - lo) * SCALE_PAD;
   viewerRec.lo = lo - pad;
@@ -638,15 +602,13 @@ function drawViewer() {
   $('viewer-time').textContent = `${fmtMMSS(start)} - ${fmtMMSS(end)} з ${fmtMMSS(viewerRec.totalS)}`;
 }
 
-// --- ECG analysis in Azure (azure/ecg-analysis, NeuroKit2) -------------------
-
 const ANALYSIS_BADGES = {
   ok: { cls: '', text: 'аналіз: придатний' },
   partial: { cls: 'warn', text: 'аналіз: частково' },
   unusable: { cls: 'warn', text: 'аналіз: непридатний' },
 };
 let analysisResult = null;
-let analysisSeq = 0;      // newer request wins: stale answers are not drawn
+let analysisSeq = 0;
 let analysisBusy = false;
 
 function renderAnalysisOptions() {
@@ -685,7 +647,7 @@ async function showStoredAnalysis(id) {
     const r = await fetch(`/api/history/${encodeURIComponent(id)}/analysis`);
     const out = r.ok ? await r.json() : null;
     if (seq === analysisSeq && out) renderAnalysis(out);
-  } catch { /* keep the panel empty */ }
+  } catch {  }
 }
 
 function selectForAnalysis(id, run) {
@@ -709,7 +671,7 @@ async function runAnalysis() {
     const out = await r.json();
     if (!r.ok) throw new Error(out.error || `помилка ${r.status}`);
     setAnalysisStatus('');
-    if (seq !== analysisSeq) return; // another record was picked meanwhile
+    if (seq !== analysisSeq) return;
     btn.textContent = 'Проаналізувати ще раз';
     renderAnalysis(out);
   } catch (e) {
@@ -722,7 +684,6 @@ async function runAnalysis() {
 
 const ARROW = { low: ' ↓', high: ' ↑' };
 
-// One diagnostic feature as a tile: value, what it means, the norm; out-of-norm values are highlighted.
 function featureTile(f) {
   const off = ['low', 'high', 'abn'].includes(f.status);
   const tile = node('div', `metric${off ? ' off' : ''}`);
@@ -747,7 +708,6 @@ const SECTION_CHARTS = {
   complex: 'Усереднений кардіокомплекс: початок P (зелена), межі QRS (червоні), кінець T (фіолетова)',
 };
 
-// One type of analysis: its diagnostic features, the conclusion and its chart.
 function analysisSection(an) {
   const sec = node('div', 'an-section');
   sec.append(node('h3', null, an.title));
@@ -815,7 +775,7 @@ function drawAnalysisCharts() {
   const a = analysisResult;
   if (!a) return;
   const css = getComputedStyle(document.documentElement);
-  const q = setupCanvas($('analysis-quality')); // quality strip: one block per 10-second window
+  const q = setupCanvas($('analysis-quality'));
   const wins = (a.quality && a.quality.windows) || [];
   wins.forEach((win, i) => {
     q.ctx.fillStyle = win.usable ? css.getPropertyValue('--hr') : css.getPropertyValue('--warn');
@@ -827,7 +787,7 @@ function drawAnalysisCharts() {
       if (r) {
         r.ctx.fillText(`${Math.round(r.hi)}`, 4 * r.dpr, 12 * r.dpr);
         r.ctx.fillText(`${Math.round(r.lo)}`, 4 * r.dpr, r.h - 4 * r.dpr);
-        r.ctx.fillStyle = css.getPropertyValue('--warn'); // premature beats: the short RR that ends on them
+        r.ctx.fillStyle = css.getPropertyValue('--warn');
         for (const t of a.premature_beats_s || []) {
           const pt = a.tachogram.find((p) => Math.abs(p.t_s - t) < 0.05);
           if (!pt) continue;
@@ -865,7 +825,7 @@ window.addEventListener('resize', drawViewer);
 loadHistory();
 connect();
 setInterval(updateConnBadge, 1000);
-setInterval(() => { tickCountdowns(); refreshAges(); }, 1000); // countdowns and "X тому" stay live between messages
+setInterval(() => { tickCountdowns(); refreshAges(); }, 1000);
 (function loop() {
   drawEcg();
   requestAnimationFrame(loop);

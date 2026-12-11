@@ -16,14 +16,11 @@ history.setNotifier((payload) => hub.broadcast(payload));
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
 const API_KEY = process.env.API_KEY || '';
-// Dashboard password (HTTP Basic, any user name). Empty = no password, for the laptop.
 const DASHBOARD_PASSWORD = process.env.DASHBOARD_PASSWORD || '';
 const MAX_BODY = 256 * 1024;
-// Whole SD file being assembled from the device's pieces (a 10-min ECG is
-// ~0.5 MB); anything larger is refused rather than held in memory.
 const MAX_SD_FILE = 8 * 1024 * 1024;
 const SD_UPLOAD_TTL_MS = 10 * 60 * 1000;
-const sdUploads = new Map(); // "device|file" -> { parts: [], size, next, at }
+const sdUploads = new Map();
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
 const MIME = {
@@ -36,8 +33,6 @@ const MIME = {
 
 function sendJson(res, status, obj) {
   const body = JSON.stringify(obj);
-  // Explicit Content-Length instead of Node's default chunked encoding -
-  // simpler for the ESP32's HTTP client to consume.
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': Buffer.byteLength(body),
@@ -72,7 +67,6 @@ function serveStatic(req, res) {
   }
   fs.readFile(file, (err, buf) => {
     if (err) return sendJson(res, 404, { error: 'not found' });
-    // Explicit no-cache, so browsers always load the latest app.js after an update.
     res.writeHead(200, {
       'Content-Type': MIME[path.extname(file)] || 'application/octet-stream',
       'Cache-Control': 'no-cache',
@@ -87,8 +81,6 @@ function sameSecret(a, b) {
   return crypto.timingSafeEqual(x, y);
 }
 
-// After a Basic login the browser also gets a session cookie: Safari doesn't send
-// Basic credentials on the WebSocket upgrade, but it does send cookies.
 const SESSION_COOKIE = 'miot_session';
 const sessionToken = () => crypto.createHmac('sha256', DASHBOARD_PASSWORD).update('dashboard-session').digest('hex');
 
@@ -112,7 +104,6 @@ const server = http.createServer(async (req, res) => {
   const reqUrl = new URL(req.url, 'http://x');
   const { pathname } = reqUrl;
 
-  // The device's upload has its own X-API-Key; health stays open for the host's probe.
   if (pathname !== '/api/sd-upload' && pathname !== '/api/health' && !dashboardAuthorized(req)) {
     res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="Medical IoT", charset="UTF-8"' });
     return res.end('Потрібен пароль');
@@ -131,7 +122,6 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (pathname.startsWith('/api/') && req.method === 'POST') {
-    // X-API-Key guards only what the device sends (the dashboard page can't hold a secret).
     const deviceEndpoint = pathname === '/api/sd-upload';
     if (deviceEndpoint && API_KEY && !sameSecret(req.headers['x-api-key'] || '', API_KEY)) {
       return sendJson(res, 401, { error: 'невірний або відсутній X-API-Key' });
@@ -140,7 +130,6 @@ const server = http.createServer(async (req, res) => {
     try { body = await readBody(req); } catch (e) { return sendJson(res, 413, { error: e.message }); }
 
     if (pathname === '/api/sd-upload') {
-      // One piece of an SD-card file, in order; on the last one the file becomes history records.
       const q = reqUrl.searchParams;
       const deviceId = (q.get('device_id') || '').slice(0, 64);
       const file = (q.get('file') || '').slice(0, 64);
@@ -175,8 +164,6 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/command') {
-      // A dashboard button, sent to the device as an Azure IoT Hub direct
-      // method: the device answers right away whether it will do it.
       let parsed;
       try { parsed = JSON.parse(body); } catch { return sendJson(res, 400, { error: 'некоректний JSON' }); }
       const deviceId = String(parsed.device_id ?? '').slice(0, 64);
@@ -196,7 +183,6 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 409, { ok: false, via: 'azure', error: az.reason || `код ${az.status}` });
     }
 
-    // "Аналіз ЕКГ": send the record's ECG to the Azure Function, keep the result.
     const analysisRun = pathname.match(/^\/api\/history\/([^/]+)\/analysis$/);
     if (analysisRun) {
       const id = analysisRun[1];

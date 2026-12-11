@@ -12,8 +12,6 @@ function broadcast(payload) {
   }
 }
 
-// Each batch carries boot+seq; Event Hubs can redeliver a message after a
-// reconnect, so remember recent ones and drop the repeat.
 const DEDUPE_TTL_MS = 120000;
 const seen = new Map();
 
@@ -30,8 +28,6 @@ function isDuplicate(raw) {
 }
 
 function ingest(raw, source) {
-  // Per-path arrival count (duplicates included), so /api/health shows
-  // which paths are actually delivering.
   stats.by_source = stats.by_source || {};
   stats.by_source[source] = (stats.by_source[source] || 0) + 1;
   if (isDuplicate(raw)) {
@@ -52,7 +48,6 @@ function ingest(raw, source) {
   const prev = latest.get(msg.device_id) || {};
   const { ecg, fs, ...vitals } = msg;
   const merged = { ...prev, ...vitals };
-  // Countdowns are only valid while running: drop them from the snapshot once a message lacks them.
   for (const key of ['lockout_remaining_s', 'ecg_remaining_s', 'vitals_remaining_s', 'temp_remaining_s', 'lod', 'adc_sps']) {
     if (!(key in vitals)) delete merged[key];
   }
@@ -65,7 +60,6 @@ function ingest(raw, source) {
   return res;
 }
 
-// Extra consumers of every accepted message (e.g. history recording).
 const listeners = [];
 function addListener(fn) { listeners.push(fn); }
 

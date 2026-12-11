@@ -1,8 +1,3 @@
-// "Аналіз ЕКГ": sends a saved recording to the Azure Function (azure/ecg-analysis, NeuroKit2).
-// Configured by AZURE_ECG_ANALYSIS_URL and AZURE_ECG_ANALYSIS_KEY in web/.azure.env.
-
-// A cold start has to load numpy/scipy/NeuroKit2 first; a 10-minute
-// recording then takes a few seconds.
 const TIMEOUT_MS = 120 * 1000;
 
 function isConfigured() {

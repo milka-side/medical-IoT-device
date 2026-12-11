@@ -3,7 +3,7 @@ const DEFAULT_FS = 250;
 const RANGES = {
   hr: [20, 300],
   spo2: [50, 100],
-  temp: [10, 45],      // skin temperature on the hand (a cold hand can be well below 30)
+  temp: [10, 45],
   battery: [0, 100],
 };
 
@@ -55,8 +55,6 @@ function normalize(input, receivedAt = Date.now()) {
     }
   }
 
-  // Статус простою/блокування/вимірювання - окремий, самодостатній тип
-  // повідомлення (heartbeat без ecg/hr/spo2/temp), а не "сміття".
   if (typeof input.status === 'string' && input.status) {
     msg.status = input.status.slice(0, 32);
   }

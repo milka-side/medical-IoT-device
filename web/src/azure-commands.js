@@ -1,13 +1,9 @@
-// Dashboard commands as Azure IoT Hub direct methods: the device answers at once (200 or 4xx).
-// Service connection string: AZURE_IOTHUB_CONNECTION_STRING, or built from the keys in .azure.env.
 const { Client } = require('azure-iothub');
 
 const METHOD = 'command';
 
-// all_force = "Виміряти все одно": measure even during the power-on warm-up.
 const VALID_TYPES = new Set(['ecg', 'vitals', 'temp', 'all', 'all_force', 'sd_upload']);
 
-// Refusal codes the firmware sends back (main.c on_azure_command).
 const REASONS = {
   warmup: 'датчики ще прогріваються після ввімкнення — натисни «Виміряти все одно»',
   measuring: 'зараз іде вимірювання — SD-картку можна прочитати після нього',
@@ -45,7 +41,6 @@ function startAzureCommands() {
   return true;
 }
 
-// null = Azure commands not configured. Otherwise { delivered, status, reason, error }.
 async function sendCommand(type) {
   if (!client) return null;
   try {
