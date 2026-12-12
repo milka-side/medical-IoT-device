@@ -31,8 +31,8 @@ APP=medical-iot-ecg-<щось-унікальне> ./deploy.sh
 ```
 
 Скрипт створює групу ресурсів, сховище і Function App (план Flex Consumption, Python 3.11), завантажує код
-(залежності Azure встановлює сам) і в кінці друкує два рядки. Їх треба додати у `web/.azure.env`
-(у git він не потрапляє) і перезапустити сервер:
+(залежності Azure встановлює сам) і в кінці друкує два рядки. Їх треба додати в налаштування сервера — App Settings
+застосунку в Azure App Service (або `web/.azure.env` для локального запуску, у git він не потрапляє) — і перезапустити сервер:
 
 ```
 AZURE_ECG_ANALYSIS_URL="https://<app>.azurewebsites.net/api/analyze-ecg"
